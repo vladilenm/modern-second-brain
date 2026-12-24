@@ -21,6 +21,7 @@ brain recent               # что нового за 3 дня, по проек�
 brain project              # список проектов; brain project club-landing — карточка проекта
 brain show 42              # запись целиком (длинные — кусками, --offset)
 brain status               # сколько записей, живы ли коннекторы, очередь пересказа
+brain check                # всё ли работает: пункты ok/warn/fail и что сделать; --fast без сети, --json для агента
 brain summarize --limit 10
 brain overview             # что верно сейчас — то же, что видит нейронка
 brain topic клуб           # всё по теме вместе с частями
@@ -50,6 +51,9 @@ brain/connectors/   источники: каждый отвечает «что �
 brain/secret_store.py пароли, токены и ключи (модели и источников) в связке ключей macOS, запись через stdin
 brain/autostart.py  фоновая синхронизация: агент launchd local.brain.sync с путями этой установки
 brain/setup_views.py экран «Настройка»: модель, источники с проверкой, автозапуск, слой знаний
+brain/check.py      «всё ли работает»: одни пункты для brain check, кнопки «Проверить всё» и агента
+brain/clients.py    кто подключался по MCP: таблица mcp_clients, отметки initialize и tools/call
+brain/update.py     есть ли новая версия: git fetch раз в сутки из sync, data/update.json
 install.sh          установка и обновление одной командой; в конце — значок и настройка в браузере
 brain/sync.py       прогон коннекторов по расписанию: файл перечитывается, только если изменился
                     и в нём 30 минут тишины; API-источник — с сохранённого курсора
@@ -258,6 +262,9 @@ menubar/build.sh --build-only                               # только сб�
   и сохраняет изменения сразу. Секреты уходят в связку ключей и в ответах сервера не возвращаются.
   Адреса: `GET /api/setup`, `POST /api/setup/model`, `/api/setup/sources/<имя>` (и `/check`),
   `/api/setup/autostart`, `/api/setup/knowledge`, `/api/setup/finish` (`brain/setup_views.py`).
+  Лёгкие: `GET /api/setup/mcp` — команды и кто подключён (шаг 3 опрашивает раз в 15 секунд),
+  `GET /api/setup/models` — модели провайдера по сохранённому ключу. `POST /api/check` — «Проверить всё».
+  `/api/status` несёт `update.behind`: при отставании в сайдбаре появляется «Есть обновление».
 - **Граф** (`#graph`, в адресе режим, выбранный узел, период и скрытые источники:
   `#graph?mode=all&node=t:<тема>&days=31&off=notion`) — 3D-граф тем и записей. «Карта»: центры — темы из
   «Проектов», записи без темы собраны в серые центры «<Источник> без темы»; связи — общие записи и похожие

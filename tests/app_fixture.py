@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_views import card, make_cfg, record
-from brain import base_views, config, db, facts, llm_settings, projects, secret_store, server, setup_views
+from brain import base_views, config, db, facts, llm_settings, projects, secret_store, server, setup_views, update
 from brain.connectors.base import Record
 from brain.connectors.github import GitHubConnector
 from brain.connectors.telegram import TelegramConnector
@@ -46,7 +46,7 @@ def fake_first_run() -> None:
         settings = llm_settings.candidate(payload, llm_settings.read_raw())
         if llm_settings.api_key(settings) != "sk-test":
             raise RuntimeError("Провайдер вернул HTTP 401. Проверь API-ключ.")
-        return {"models": ["gpt-6-luna"]}
+        return {"models": ["gpt-6-luna", "gpt-6-nova"]}
 
     llm_settings.models = models
     GitHubConnector.detect = lambda self: None
@@ -58,6 +58,8 @@ def fake_first_run() -> None:
     setup_views.autostart.disable = lambda: autostart.update(on=False) or "автозапуск выключен"
     base_views.start_sync = lambda cfg: "Синхронизация запущена"
     setup_views.spawn_sync = lambda: None
+    # «Вышло обновление»: строка в сайдбаре и пункт проверки, без git и сети.
+    update.state = lambda cfg, root=None: {"mode": "git", "behind": 2, "checked_at": "2026-12-24T09:00:00Z"}
 
 
 if sys.argv[2:] == ["setup"]:

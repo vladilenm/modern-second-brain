@@ -2,15 +2,14 @@
 // Спека: docs/superpowers/specs/2026-12-03-setup-in-panel-design.md, макет data/mockups/setup-v1.html.
 import { useCallback, useEffect, useState } from "react";
 import { Switch } from "glisse";
-import { api, type Check, type SetupSource, type SetupState } from "../api";
+import { api, type Check, type SetupMcp, type SetupSource, type SetupState } from "../api";
 import type { ToastState } from "../components/Toast";
+import { CheckCard } from "../components/CheckCard";
+import { McpStep } from "../components/McpStep";
 import { ModelStep, modelReady } from "../components/ModelStep";
-import { CheckResult, CopyButton, SetupStep, type StepMark } from "../components/SetupParts";
+import { CheckResult, SetupStep, type StepMark } from "../components/SetupParts";
 import { SourcesStep, ready } from "../components/SourcesStep";
 import { plural } from "../format";
-
-const MCP_TABS = [["claude_code", "Claude Code"], ["codex", "Codex"], ["claude_desktop", "Claude Desktop"]] as const;
-type McpTab = (typeof MCP_TABS)[number][0];
 
 export function SetupPage({ notify, onStep, onDone }: {
   notify: (toast: ToastState) => void; onStep: (step: number) => void; onDone: () => void;
@@ -20,7 +19,6 @@ export function SetupPage({ notify, onStep, onDone }: {
   const [on, setOn] = useState<Record<string, boolean>>({});
   const [auto, setAuto] = useState(true);
   const [autoCheck, setAutoCheck] = useState<Check | null>(null);
-  const [tab, setTab] = useState<McpTab>("claude_code");
   const [owner, setOwner] = useState("");
   const [modelCheck, setModelCheck] = useState<Check | null>(null);
   const [finishing, setFinishing] = useState(false);
@@ -35,6 +33,7 @@ export function SetupPage({ notify, onStep, onDone }: {
     }).catch((e: Error) => setError(e.message));
   }, []);
   useEffect(() => { load(); }, [load]);
+  const updateMcp = useCallback((mcp: SetupMcp) => setState((cur) => cur && { ...cur, mcp }), []);
 
   const first = state?.needed ?? false;
   const count = state ? state.sources.filter((s) => on[s.source] && ready(s)).length : 0;
@@ -111,6 +110,8 @@ export function SetupPage({ notify, onStep, onDone }: {
         </p>
       </header>
 
+      {!first && <CheckCard />}
+
       <div className="su-steps">
         <ModelStep model={state.model} mark={marks[0]} onSaved={(model, check) => {
           setState((cur) => cur && { ...cur, model });
@@ -119,20 +120,7 @@ export function SetupPage({ notify, onStep, onDone }: {
         <SourcesStep sources={state.sources} on={on} first={first} onSaved={saveSource}
           onToggle={(name, next) => setOn((prev) => ({ ...prev, [name]: next }))} />
 
-        <SetupStep n={3} id="s-mcp" title="Подключить к нейронкам" mark="opt"
-          lead="Чтобы Claude и Codex искали по твоей истории и знали, что верно сейчас. Скопируй команду в терминал или настройки программы и перезапусти её.">
-          <div className="seg su-seg" role="group" aria-label="Программа">
-            {MCP_TABS.map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>
-            ))}
-          </div>
-          <div className="su-code" id="mcpcode"><pre>{state.mcp[tab]}</pre><CopyButton text={state.mcp[tab]} /></div>
-          <p className="hint su-note">
-            {tab === "claude_desktop"
-              ? "Вставь в ~/Library/Application Support/Claude/claude_desktop_config.json и перезапусти Claude Desktop."
-              : "Выполни в терминале и перезапусти программу: инструменты читаются при запуске."}
-          </p>
-        </SetupStep>
+        <McpStep mcp={state.mcp} onUpdate={updateMcp} />
 
         <SetupStep n={4} id="s-auto" title="Автозапуск" mark={marks[3]}>
           <label className="su-row su-switch">

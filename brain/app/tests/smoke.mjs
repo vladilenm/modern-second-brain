@@ -1,7 +1,8 @@
 // Сквозная проверка панели на тестовой базе: вход, показатели, поиск с фильтром, карточка записи, «Готово» и «Вернуть»,
-// «Проекты», «База», «Граф» и первый запуск с экраном «Настройка».
+// «Проекты», «База», «Граф» и первый запуск с экраном «Настройка», затем «Настройки»: выбор модели,
+// «Проверить всё», кто подключён по MCP, «Есть обновление».
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -194,6 +195,13 @@ try {
   await sp.locator("#mcheck").click();
   await sp.locator("#s-model .su-res.ok", { hasText: "ключ работает" }).waitFor();
   await sp.locator("#s-model .pill.ok", { hasText: "готово" }).waitFor();
+  // Ключ принят — появляется выбор модели; смена сохраняется сразу, без повторного ввода ключа.
+  assert.match(await sp.locator("#mpick option").first().innerText(), /gpt-6-luna — рекомендуем/);
+  await sp.locator("#mpick").selectOption("gpt-6-nova");
+  await sp.locator("#s-model .su-res.ok", { hasText: "модель gpt-6-nova есть у провайдера" }).waitFor();
+  assert.equal(JSON.parse(await readFile(join(firstRun.dir, "config.json"), "utf8")).llm.model, "gpt-6-nova");
+  assert.match(await sp.locator("#mcpclients").innerText(), /Пока никто не подключался/);
+  assert.equal(await sp.locator("#s-check").count(), 0, "на первом запуске карточки проверки нет");
 
   await sp.locator('[data-src="claude_code"] .d.found', { hasText: "1 разговор" }).waitFor();
   assert.equal(await sp.locator('[data-src="claude_code"] [role=switch]').getAttribute("aria-checked"), "true");
@@ -221,6 +229,34 @@ try {
   await sp.locator("h1", { hasText: /^Настройки$/ }).waitFor();
   assert.equal(await sp.locator('[data-src="telegram"] [role=switch]').getAttribute("aria-checked"), "true");
   assert.equal(await sp.locator(".su-finish").count(), 0, "в «Настройках» плашки «Готово» нет");
+
+  // «Проверить всё»: пункты с состоянием; у неподключённой нейронки — «К шагу» и команда, у версии — brain update.
+  await sp.locator("#checkall").click();
+  await sp.locator("#checklist li").first().waitFor();
+  const checks = await sp.locator("#checklist").innerText();
+  for (const title of ["Настройка", "Модель для пересказов", "Claude Code", "Telegram", "Синхронизация", "Записи", "Версия"]) {
+    assert.match(checks, new RegExp(title), `в проверке есть пункт «${title}»`);
+  }
+  assert.match(checks, /gpt-6-nova через SimpleClaw: ключ работает/);
+  assert.match(await sp.locator('#checklist li[data-state="warn"]', { hasText: "Версия" }).innerText(), /brain update/);
+  const mcpItem = sp.locator('#checklist li[data-state="warn"]', { hasText: "Подключение к нейронкам" });
+  assert.match(await mcpItem.innerText(), /mcp add/);
+  await mcpItem.locator("button", { hasText: "К шагу" }).click();
+
+  // Нейронка подключилась (отметку ставит MCP-сервер): после перезагрузки шаг 3 показывает её и помечен «готово».
+  const marked = spawnSync(process.env.PYTHON || "/usr/bin/python3", ["-c",
+    "import sys; from brain import clients; clients.connected(sys.argv[1], 'claude-code', '2.1.0')",
+    join(firstRun.dir, "brain.db")], { cwd: root });
+  assert.equal(marked.status, 0, String(marked.stderr));
+  await sp.reload();
+  await sp.locator("#mcpclients li", { hasText: "Claude Code подключён" }).waitFor();
+  await sp.locator("#s-mcp .pill.ok", { hasText: "готово" }).waitFor();
+
+  // «Есть обновление» в сайдбаре: окно с командой.
+  await sp.locator("#sbupdate").click();
+  await sp.locator(".dialog code", { hasText: "brain update" }).waitFor();
+  await sp.locator(".dialog button", { hasText: "Понятно" }).click();
+  assert.equal(await sp.locator(".dialog").count(), 0);
 
   assert.deepEqual(failures, []);
   console.log("ok");

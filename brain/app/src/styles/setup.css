@@ -2,6 +2,21 @@
 .setup { max-width: 820px; margin: 0 auto; padding: 0 0 140px; }
 .setup .phead { padding: 36px 0 18px; }
 .su-steps { display: grid; gap: 14px; }
+/* «Всё ли работает»: карточка над шагами в «Настройках». */
+.su-check { margin-bottom: 14px; padding: 18px 22px; border-radius: var(--r-l); }
+.su-check-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.su-check-head h2 { margin: 0 0 2px; font-size: 16px; }
+.su-check-list { display: grid; gap: 10px; margin: 14px 0 0; padding: 0; list-style: none; font-size: 13.5px; }
+.su-check-list li { display: flex; align-items: flex-start; gap: 10px; }
+.su-check-list .dot { margin-top: 6px; }
+.su-check-list li > div { flex: 1; min-width: 0; }
+.su-check-list li[data-state="off"] { color: var(--ink-muted); }
+.su-fix { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; color: var(--ink-muted); }
+.su-fix .su-cmd { margin-top: 0; flex: 1 1 260px; }
+.dot.warn { background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 22%, transparent); }
+/* Шаг 3: кто уже подключён по MCP. */
+.su-clients { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13.5px; }
+.su-clients li { display: flex; align-items: center; gap: 10px; }
 .su-step { padding: 20px 22px; border-radius: var(--r-l); }
 .su-head { display: flex; align-items: center; gap: 12px; }
 .su-n { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--hair); font: 500 12px var(--font-mono); color: var(--ink-muted); }

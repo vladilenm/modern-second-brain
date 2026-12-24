@@ -1,5 +1,5 @@
 // Шаг 1 «Модель для пересказов»: SimpleClaw по умолчанию, ключ — в связку ключей, проверка списком моделей.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Check, type SetupModel } from "../api";
 import { CheckResult, SavedSecret, SetupStep, type StepMark } from "./SetupParts";
 
@@ -26,6 +26,12 @@ export function ModelStep({ model, mark, onSaved }: {
   const [replace, setReplace] = useState(false);
   const [check, setCheck] = useState<Check | null>(null);
   const [busy, setBusy] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
+  // Экран открыт с уже сохранённым ключом: список моделей — отдельным запросом, чтобы настройка не ждала сеть.
+  useEffect(() => {
+    if (!model.has_key) return;
+    api.setupModels().then((r) => setModels(r.models)).catch(() => undefined);
+  }, [model.has_key, model.base_url]);
 
   const url = choice === OWN ? ownUrl.trim() : choice;
   const provider = model.providers.find((p) => p.base_url === url);
@@ -49,6 +55,7 @@ export function ModelStep({ model, mark, onSaved }: {
       const secret = key.trim();
       const result = await api.setupModel({ base_url: url, model: name.trim(), ...(secret ? { api_key: secret } : {}) });
       setCheck(result.check);
+      setModels(result.models);
       setKey("");
       setReplace(false);
       onSaved(result.model, result.check);
@@ -59,6 +66,23 @@ export function ModelStep({ model, mark, onSaved }: {
     }
   };
   const canSave = !busy && !!url && !!name.trim() && (!requiresKey || hasKey || !!key.trim());
+  // Смена модели у SimpleClaw сохраняется сразу: ключ уже в связке ключей.
+  const pickModel = async (next: string) => {
+    setName(next);
+    setBusy(true);
+    try {
+      const result = await api.setupModel({ base_url: url, model: next });
+      setCheck(result.check);
+      setModels(result.models.length ? result.models : models);
+      onSaved(result.model, result.check);
+    } catch (e) {
+      setCheck({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  // Рекомендуемая — первой; текущая остаётся в списке, даже если провайдер её больше не отдаёт.
+  const options = [...new Set([DEFAULT_MODEL, name, ...models].filter(Boolean))];
 
   return (
     <SetupStep n={1} id="s-model" title="Модель для пересказов" mark={mark}
@@ -85,6 +109,16 @@ export function ModelStep({ model, mark, onSaved }: {
           <small><a className="su-link" href="https://simple-claw.ru" target="_blank" rel="noreferrer">Где взять ключ</a></small>
         )}
       </div>
+      {simple && hasKey && models.length > 0 && (
+        <div className="su-field">
+          <label htmlFor="mpick">Модель</label>
+          <select id="mpick" className="su-inp" value={name} disabled={busy} onChange={(e) => { void pickModel(e.target.value); }}>
+            {options.map((id) => (
+              <option key={id} value={id}>{id === DEFAULT_MODEL ? `${id} — рекомендуем` : id}</option>
+            ))}
+          </select>
+        </div>
+      )}
       <CheckResult check={check} />
       <div className="su-privacy">
         <span aria-hidden="true">ⓘ</span>
@@ -122,7 +156,8 @@ export function ModelStep({ model, mark, onSaved }: {
         )}
         <div className="su-field">
           <label htmlFor="mname">Модель</label>
-          <input id="mname" className="su-inp mono" value={name} onChange={(e) => setName(e.target.value)} />
+          <input id="mname" className="su-inp mono" value={name} list="mmodels" onChange={(e) => setName(e.target.value)} />
+          <datalist id="mmodels">{models.map((id) => <option key={id} value={id} />)}</datalist>
         </div>
       </details>
     </SetupStep>

@@ -18,6 +18,7 @@ export type Sync = {
   errors: { source: string; error: string }[];
   sources: string[];
   setup_needed: boolean;
+  update?: { mode: "git" | "unknown" | "archive"; behind?: number };  // brain/update.py
 };
 export type Home = {
   generated_at: string;
@@ -116,9 +117,20 @@ export type SetupProvider = {
 export type SetupModel = {
   provider: string; base_url: string; model: string; has_key: boolean; configured: boolean; providers: SetupProvider[];
 };
+// Кто подключался по MCP (brain/clients.py).
+export type McpClient = {
+  name: string; title: string; version: string | null; connected_at: string; last_call_at: string | null; calls: number;
+};
+export type SetupMcp = { command: string; claude_code: string; codex: string; claude_desktop: string; clients: McpClient[] };
+// «Проверить всё» (brain/check.py): step — id шага настройки, к которому прокрутить.
+export type CheckItem = {
+  key: string; title: string; state: "ok" | "warn" | "fail" | "off"; text: string;
+  fix?: { text: string; step?: string; command?: string };
+};
+export type CheckReport = { ok: boolean; items: CheckItem[] };
 export type SetupState = {
   needed: boolean; done: boolean; model: SetupModel; sources: SetupSource[];
-  mcp: { command: string; claude_code: string; codex: string; claude_desktop: string };
+  mcp: SetupMcp;
   autostart: { on: boolean; status: string };
   knowledge: { enabled: boolean; owner: string };
 };
@@ -184,7 +196,10 @@ export const api = {
   graph: () => request<GraphData>("/api/graph"),
   setup: () => request<SetupState>("/api/setup"),
   setupModel: (body: { base_url: string; model: string; api_key?: string }) =>
-    post<{ model: SetupModel; check: Check }>("/api/setup/model", body),
+    post<{ model: SetupModel; check: Check; models: string[] }>("/api/setup/model", body),
+  setupModels: () => request<{ models: string[]; error?: string }>("/api/setup/models"),
+  setupMcp: () => request<SetupMcp>("/api/setup/mcp"),
+  check: () => post<CheckReport>("/api/check", {}),
   setupSource: (name: string, body: SourcePayload) =>
     post<{ source: SetupSource; check: Check | null }>(`/api/setup/sources/${name}`, body),
   setupAutostart: (on: boolean) => post<{ on: boolean; status: string; message: string }>("/api/setup/autostart", { on }),

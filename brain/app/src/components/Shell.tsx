@@ -5,6 +5,8 @@ import {
   SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, Switch,
 } from "glisse";
 import type { Sync } from "../api";
+import { Dialog } from "./Dialog";
+import { CopyButton } from "./SetupParts";
 import { dm, hm, plural } from "../format";
 import { go, type Route } from "../route";
 
@@ -41,6 +43,7 @@ export function Shell({ sync, page, onSync, setupStep, children }: {
   // По умолчанию тёмная: стекло Glisse рассчитано на неё.
   const [theme, setTheme] = useState<string>(() => localStorage.getItem(THEME_KEY) ?? "dark");
   const [q, setQ] = useState("");
+  const [updateOpen, setUpdateOpen] = useState(false);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
 
   const dark = theme === "dark";
@@ -56,6 +59,7 @@ export function Shell({ sync, page, onSync, setupStep, children }: {
   };
   const current = page === "topic" ? "projects" : page;
   const errors = sync?.errors.length ?? 0;
+  const behind = sync?.update?.behind ?? 0;
 
   return (
     <SidebarProvider className="shell">
@@ -92,6 +96,11 @@ export function Shell({ sync, page, onSync, setupStep, children }: {
           ))}
         </SidebarContent>
         <SidebarFooter>
+          {behind > 0 && (
+            <button className="sb-sync sb-update" id="sbupdate" type="button" onClick={() => setUpdateOpen(true)}>
+              <span className="dot warn" /><span>Есть обновление</span>
+            </button>
+          )}
           {sync && (
             <button className="sb-sync" type="button" onClick={onSync} title="Когда обновлялись данные и состояние источников">
               <span className={`dot${errors ? " err" : ""}`} />
@@ -110,6 +119,16 @@ export function Shell({ sync, page, onSync, setupStep, children }: {
       <SidebarInset className="inset">
         {children}
       </SidebarInset>
+      {updateOpen && (
+        <Dialog title="Есть обновление" onClose={() => setUpdateOpen(false)}
+          text="Вышла новая версия второго мозга. Данные и настройки при обновлении не трогаются.">
+          <div className="su-cmd"><code>brain update</code><CopyButton text="brain update" /></div>
+          <p className="hint">Выполни в терминале или скажи агенту: «Обнови второй мозг». Потом открой панель заново.</p>
+          <div className="row">
+            <button className="btn" type="button" onClick={() => setUpdateOpen(false)}>Понятно</button>
+          </div>
+        </Dialog>
+      )}
     </SidebarProvider>
   );
 }

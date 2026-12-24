@@ -247,9 +247,14 @@ class CliCommandTests(unittest.TestCase):
                 mock.patch.object(autostart, "enabled", return_value=enabled), \
                 mock.patch.object(autostart, "enable", side_effect=enable_error) as enable, \
                 mock.patch.object(server, "read_state", return_value=running), \
+                mock.patch.object(cli.update_mod, "mark_current") as self.marked, \
                 mock.patch("os.kill") as kill, redirect_stdout(out):
             code = cli.main(["update"])
         return code, out.getvalue(), enable, kill
+
+    def test_update_resets_the_update_notice(self):
+        self.run_update()
+        self.assertEqual(self.marked.call_count, 1)
 
     def test_update_stops_server_running_old_code(self):
         code, text, _, kill = self.run_update(running={"pid": 424242, "port": 8787, "token": "t"})

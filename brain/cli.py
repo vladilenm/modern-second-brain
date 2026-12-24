@@ -7,6 +7,7 @@ import sys
 from typing import List, Optional
 
 from . import config, connectors, consolidate, context, db, facts, health, pages, projects, render, status, summarize
+from . import update as update_mod
 from . import search as search_mod
 from . import sync as sync_mod
 from .timeutil import age_days, now_iso
@@ -30,6 +31,10 @@ def cmd_sync(args, cfg) -> int:
         rep.finish(error=str(exc))
         raise
     rep.finish()
+    try:
+        update_mod.refresh_if_due(cfg)  # раз в сутки: вышла ли новая версия
+    except Exception:  # noqa: BLE001 — сведения об обновлении не повод считать синхронизацию неудачной
+        pass
     return 0
 
 
@@ -261,6 +266,7 @@ def cmd_update(args, cfg) -> int:
         print(f"Код обновлён, но автозапуск не переустановился: {exc}\n"
               "Включи его заново командой: brain autostart on")
     _stop_old_server(cfg)
+    update_mod.mark_current(cfg)
     print("Готово. Перезапусти Claude Code, Codex и другие MCP-клиенты, чтобы они подхватили новые инструменты.")
     return 1 if problem else 0
 

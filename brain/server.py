@@ -176,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
                 return dict(views.sync_state(conn, self.app.cfg), setup_needed=setup_views.needed(),
                             update=update.state(self.app.cfg))
             if method == "POST" and path == "/api/check":
-                return check.run(self.app.cfg, conn)
+                return check.panel(self.app.cfg, conn)
             if method == "GET" and path == "/api/search":
                 return views.search(conn, self.app.cfg, q("q"), atom_type=q("type") or None,
                                     days=_int(q("days"), "days"), source=q("source") or None,

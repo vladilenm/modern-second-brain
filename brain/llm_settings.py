@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import http.client
 import json
 import os
 import urllib.error
@@ -22,6 +23,10 @@ PROVIDERS = (
 )
 PROFILE_FIELDS = ("model", "api_key", "json_mode", "use_env_key")
 KEY_SERVICE = "brain-llm"
+
+
+class NoModelList(RuntimeError):
+    """Провайдер ответил, но списка моделей у него нет: о ключе это ничего не говорит."""
 
 
 def endpoint(value: str) -> str:
@@ -168,13 +173,14 @@ def models(payload: dict) -> dict:
         code = exc.code
         exc.close()
         hint = "Проверь API-ключ." if code in (401, 403) else "Можно ввести название модели вручную."
-        raise RuntimeError(f"Провайдер вернул HTTP {code}. {hint}") from None
-    except (urllib.error.URLError, TimeoutError):
+        kind = NoModelList if code in (404, 405, 501) else RuntimeError
+        raise kind(f"Провайдер вернул HTTP {code}. {hint}") from None
+    except (OSError, http.client.HTTPException):  # URLError, обрыв и тайм-аут чтения (в 3.9 это не TimeoutError)
         raise RuntimeError("Не удалось соединиться с API. Проверь адрес и подключение.") from None
     except (ValueError, UnicodeError):
-        raise RuntimeError("API вернул некорректный список моделей. Можно ввести модель вручную.") from None
+        raise NoModelList("API вернул некорректный список моделей. Можно ввести модель вручную.") from None
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-        raise RuntimeError("API не поддерживает список моделей. Введи название вручную.")
+        raise NoModelList("API не поддерживает список моделей. Введи название вручную.")
     ids = set()
     for item in data["data"]:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):

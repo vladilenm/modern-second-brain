@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +21,7 @@ import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывае
 from brain import cli, update  # noqa: E402
 from brain import sync as sync_mod  # noqa: E402
 
-GIT = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+GIT = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
 
 
 class UpdateTests(unittest.TestCase):
@@ -89,9 +90,50 @@ class UpdateTests(unittest.TestCase):
             self.assertIsNotNone(update.refresh_if_due(self.cfg, self.root))
             self.assertIsNone(update.refresh_if_due(self.cfg, self.root))  # сутки не прошли
             data = json.loads(update.path(self.cfg).read_text())
-            data["checked_at"] = "2026-01-01T00:00:00Z"
+            data["checked_at"] = data["tried_at"] = "2026-01-01T00:00:00Z"
             update.path(self.cfg).write_text(json.dumps(data))
             self.assertIsNotNone(update.refresh_if_due(self.cfg, self.root))
+
+    def test_failed_attempt_is_not_repeated_the_same_day(self):
+        shutil.rmtree(self.origin)
+        with mock.patch.dict(os.environ, {"BRAIN_NO_UPDATE_CHECK": ""}), \
+                mock.patch.object(update, "refresh", wraps=update.refresh) as tried:
+            for _ in range(3):
+                self.assertIsNone(update.refresh_if_due(self.cfg, self.root))
+        self.assertEqual(tried.call_count, 1)
+        state = update.state(self.cfg, self.root)
+        self.assertEqual(state["mode"], "unknown")
+        self.assertTrue(state["tried_at"])
+
+    def test_pull_past_brain_update_drops_the_old_count(self):
+        # Повторный install.sh или git pull руками: прежнее отставание уже неправда, проверяем заново.
+        self.commit("второй")
+        with mock.patch.dict(os.environ, {"BRAIN_NO_UPDATE_CHECK": ""}):
+            self.assertEqual(update.refresh_if_due(self.cfg, self.root)["behind"], 1)
+            subprocess.run(["git", "-C", str(self.root), "pull", "-q", "--ff-only"], check=True)
+            self.assertEqual(update.state(self.cfg, self.root), {"mode": "unknown"})
+            self.assertEqual(update.refresh_if_due(self.cfg, self.root)["behind"], 0)
+
+    def test_head_is_read_from_packed_refs_too(self):
+        subprocess.run(["git", "-C", str(self.root), "pack-refs", "--all"], check=True)
+        self.assertEqual(update._head(self.root), self.head())
+
+    def test_timeout_stops_git_with_its_helpers(self):
+        # git сам запускает git-remote-https: после тайм-аута не должен остаться никто из группы.
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        (fake / "git").write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {self.tmp}/child\nwait\n")
+        (fake / "git").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{fake}:{os.environ['PATH']}"}), \
+                mock.patch.object(update, "FETCH_TIMEOUT", 0.5):
+            self.assertIsNone(update.refresh(self.cfg, self.root))
+        child = int((self.tmp / "child").read_text())
+        for _ in range(20):
+            if subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("помощник git остался жить")
 
     def test_refresh_if_due_can_be_switched_off(self):
         with mock.patch.dict(os.environ, {"BRAIN_NO_UPDATE_CHECK": "1"}):
@@ -101,7 +143,7 @@ class UpdateTests(unittest.TestCase):
     def test_mark_current_resets_the_count(self):
         self.commit("второй")
         update.refresh(self.cfg, self.root)
-        update.mark_current(self.cfg)
+        update.mark_current(self.cfg, self.root)
         self.assertEqual(update.state(self.cfg, self.root)["behind"], 0)
 
     def test_broken_file_is_unknown(self):

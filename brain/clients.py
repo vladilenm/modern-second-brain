@@ -38,8 +38,8 @@ def _mark(db_path: str, sql: str, params: tuple) -> None:
             conn.commit()
         finally:
             conn.close()
-    except sqlite3.Error:
-        pass  # база занята или только для чтения — ответ инструмента важнее отметки
+    except Exception:  # noqa: BLE001 — база занята, только для чтения, странное имя: ответ инструмента важнее отметки
+        pass
 
 
 def connected(db_path: str, name: Optional[str], version: Optional[str] = None) -> None:

@@ -5,8 +5,11 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -200,6 +203,76 @@ class CheckTests(unittest.TestCase):
             item = self.by_key(check.report())["source:notion"]
         self.assertEqual(item["state"], "warn")
         self.assertIn("не ответил", item["text"])
+
+    def test_hung_source_does_not_hold_the_process(self):
+        # Отдельный процесс: зависший поток не должен держать ни вывод, ни выход.
+        self.healthy()
+        script = ("import sys, time; sys.path[:0] = [%r]\n"
+                  "from brain import autostart, check, cli, connectors, llm_settings\n"
+                  "class S:\n    name = source = 'notion'; title = 'Notion'\n    def check(self): time.sleep(30)\n"
+                  "connectors.enabled = lambda cfg, only=None: [S()]\n"
+                  "llm_settings.models = lambda p: {'models': ['gpt-6-luna']}\n"
+                  "autostart.enabled = lambda: True\n"
+                  "check.NET_TIMEOUT = 0.3\n"
+                  "sys.exit(cli.main(['check']))") % str(ROOT)
+        started = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=20)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("! Notion: не ответил", done.stdout)
+
+    def test_config_of_a_wrong_shape_is_one_failed_item(self):
+        for text in ("[]", '{"sources": {"kimi": null}}', '{"llm": []}'):
+            self.path.write_text(text)
+            result = check.report(fast=True)
+            self.assertEqual([(i["key"], i["state"]) for i in result["items"]], [("setup", "fail")], text)
+
+    def test_panel_notices_config_broken_after_start(self):
+        self.healthy()
+        cfg = config.load()
+        self.path.write_text("{не json")
+        conn = db.connect(cfg["db_path"])
+        self.addCleanup(conn.close)
+        self.assertEqual([(i["key"], i["state"]) for i in check.panel(cfg, conn)["items"]], [("setup", "fail")])
+
+    def test_broken_or_busy_database_is_a_failed_item(self):
+        self.healthy()
+        Path(config.load()["db_path"]).write_bytes(b"not a database at all" * 100)
+        for suffix in ("-wal", "-shm"):
+            Path(config.load()["db_path"] + suffix).unlink() if Path(config.load()["db_path"] + suffix).exists() else None
+        items = self.by_key(check.report(fast=True))
+        self.assertEqual(items["data"]["state"], "fail")
+        self.assertIn("не открывается", items["data"]["text"])
+        self.assertIn("Не удаляй", items["data"]["fix"]["text"])
+        self.assertEqual((items["mcp"]["state"], items["sync"]["state"]), ("off", "ok"))
+        with mock.patch.object(db, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertIn("занята", self.by_key(check.report(fast=True))["data"]["text"])
+
+    def test_provider_without_a_model_list_is_not_a_failure(self):
+        self.healthy()
+        self.models.side_effect = llm_settings.NoModelList("Провайдер вернул HTTP 404.")
+        result = check.report()
+        self.assertEqual(self.by_key(result)["model"]["state"], "warn")
+        self.assertTrue(result["ok"])
+
+    def test_default_source_nobody_chose_is_off(self):
+        self.configure()
+        self.source.answer = RuntimeError("ничего не найдено в ~/.kimi")
+        self.assertEqual(self.by_key(check.report())["source:notion"]["state"], "off")
+        self.configure(sources={"notion": {"enabled": True}})
+        self.assertEqual(self.by_key(check.report())["source:notion"]["state"], "fail")
+
+    def test_interrupted_sync_is_named(self):
+        self.healthy()
+        status_mod.status_path(config.load()).write_text(json.dumps({"state": "sync", "pid": 999999}))
+        item = self.by_key(check.report(fast=True))["sync"]
+        self.assertEqual((item["state"], item["running"]), ("warn", False))
+        self.assertIn("прервалась", item["text"])
+
+    def test_failed_update_check_is_named(self):
+        self.healthy()
+        self.update = {"mode": "unknown", "tried_at": now_iso()}
+        self.assertIn("проверить не вышло", self.by_key(check.report(fast=True))["update"]["text"])
 
     def run_cli(self, *argv):
         out = io.StringIO()

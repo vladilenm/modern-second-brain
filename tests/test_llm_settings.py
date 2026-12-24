@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pathlib as _pathlib, sys as _sys  # noqa: E401
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))  # и для `-m unittest tests.test_X`
@@ -165,6 +165,36 @@ class ModelSettingsTests(unittest.TestCase):
                 llm_settings.models({"base_url": base + "/" + suffix, "api_key": "first-secret"})
             self.assertNotIn("first-secret", str(raised.exception))
         self.assertEqual(len(requests), 2)  # redirect не последовал в /v1/models
+
+
+class ModelListErrorTests(unittest.TestCase):
+    """404 — «списка нет», а не «ключ плохой»; обрыв и тайм-аут чтения — понятная причина, а не падение."""
+
+    def ask(self, error):
+        opener = Mock()
+        opener.open.side_effect = error
+        with patch.object(llm_settings.urllib.request, "build_opener", return_value=opener), \
+                patch.object(llm_settings, "read_raw", return_value={}):
+            llm_settings.models({"base_url": "http://localhost:1/v1"})
+
+    def http(self, code):
+        import io
+        import urllib.error
+        return urllib.error.HTTPError("http://localhost:1/v1/models", code, "x", {}, io.BytesIO(b""))
+
+    def test_missing_list_and_rejected_key_differ(self):
+        with self.assertRaises(llm_settings.NoModelList):
+            self.ask(self.http(404))
+        with self.assertRaises(RuntimeError) as caught:
+            self.ask(self.http(401))
+        self.assertNotIsInstance(caught.exception, llm_settings.NoModelList)
+
+    def test_dropped_connection_and_timeout_have_a_reason(self):
+        import http.client
+        import socket
+        for error in (socket.timeout("timed out"), http.client.RemoteDisconnected("closed")):
+            with self.assertRaisesRegex(RuntimeError, "Не удалось соединиться"):
+                self.ask(error)
 
 
 class KeychainKeyTests(unittest.TestCase):

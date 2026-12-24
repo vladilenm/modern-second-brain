@@ -257,7 +257,9 @@ def cmd_update(args, cfg) -> int:
     from . import autostart
     root = config.ROOT
     if not (root / ".git").exists():
-        print(f"{root} поставлен не через git: обнови его командой установки из README.")
+        print(f"{root} поставлен из архива, без git. Скачай и распакуй новый архив, потом выполни:\n"
+              f'  ditto "<новая папка>" "{root}" && sh "{root}/install.sh"\n'
+              "Папку не удаляй и не заменяй целиком: в ней база и настройки.")
         return 1
     out = subprocess.run(["git", "-C", str(root), "pull", "--ff-only"], capture_output=True, text=True)
     print((out.stdout + out.stderr).strip())

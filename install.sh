@@ -16,9 +16,17 @@ main() {
     # Запущен файлом из папки проекта, и место установки не задано — ставим эту папку на месте.
     # Через curl | sh пути к файлу нет ($0 — это sh), поэтому там всегда скачивание.
     LOCAL=""
-    case "$0" in
+    SELF="$0"
+    while [ -L "$SELF" ]; do  # запущен через ссылку — идём до настоящего файла, как bin/brain
+        LINK="$(readlink "$SELF")"
+        case "$LINK" in
+            /*) SELF="$LINK" ;;
+            *) SELF="$(dirname "$SELF")/$LINK" ;;
+        esac
+    done
+    case "$SELF" in
         */install.sh|install.sh)
-            SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+            SELF_DIR="$(CDPATH='' cd -- "$(dirname "$SELF")" && pwd)"
             if [ -z "${BRAIN_HOME:-}" ] && [ -f "$SELF_DIR/brain/cli.py" ]; then
                 LOCAL=1
                 TARGET="$SELF_DIR"
@@ -43,8 +51,16 @@ main() {
     xcode-select -p >/dev/null 2>&1 || fail "нужны Command Line Tools: выполни xcode-select --install, дождись установки и запусти эту команду снова"
     /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null || fail "нужен Python 3.9 или новее в /usr/bin/python3 (идёт с Command Line Tools)"
 
-    case "$TARGET" in
-        "$HOME/Documents"|"$HOME/Documents/"*|"$HOME/Desktop"|"$HOME/Desktop/"*|"$HOME/Downloads"|"$HOME/Downloads/"*)
+    # Настоящий путь (без ссылок) и без учёта регистра: диск Mac не различает ~/Downloads и ~/downloads.
+    real() {
+        if [ -d "$1" ]; then (CDPATH='' cd -- "$1" && pwd -P)
+        else printf '%s/%s\n' "$(real "$(dirname "$1")")" "$(basename "$1")"; fi  # папки ещё нет — от родителя
+    }
+    lower() { tr '[:upper:]' '[:lower:]'; }
+    H="$(real "$HOME" | lower)"
+    WHERE="$(real "$TARGET" | lower)"
+    case "$WHERE" in
+        "$H/documents"|"$H/documents/"*|"$H/desktop"|"$H/desktop/"*|"$H/downloads"|"$H/downloads/"*)
             if [ -n "$LOCAL" ]; then
                 fail "папка лежит в Документах, на Рабочем столе или в Загрузках: macOS не пускает туда фоновую синхронизацию. Перенеси её, например в ~/brain, и запусти install.sh снова"
             fi
@@ -53,6 +69,7 @@ main() {
 
     if [ -n "$LOCAL" ]; then
         say "Ставлю из этой папки: $TARGET"
+        chmod +x "$TARGET/bin/brain" "$TARGET/menubar/build.sh" 2>/dev/null || true  # архив мог потерять права на запуск
     elif [ -d "$TARGET/.git" ] && [ -f "$TARGET/brain/cli.py" ]; then
         say "Обновляю $TARGET"
         git -C "$TARGET" pull --ff-only --quiet

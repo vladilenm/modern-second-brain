@@ -200,6 +200,8 @@ def save_model(payload: dict) -> dict:
             check = {"ok": True, "text": f"ключ работает · модель {model} есть у провайдера"}
         else:
             check = {"ok": True, "text": f"ключ работает, но модели {model} нет в списке провайдера"}
+    except llm_settings.NoModelList:
+        check = {"ok": True, "text": "сохранено; провайдер не отдаёт список моделей, поэтому ключ проверится на первом пересказе"}
     except (RuntimeError, ValueError) as exc:
         check = {"ok": False, "text": str(exc)}
     if saved.get("stored_in_config"):

@@ -127,6 +127,26 @@ class InstallTests(unittest.TestCase):
         self.assertIn("Перенеси её, например в ~/brain", result.stderr)
         self.assertFalse((self.home / ".local" / "bin" / "brain").exists())
 
+    def test_link_to_the_script_still_installs_in_place(self):
+        folder = self.unpacked(self.home)
+        os.symlink(folder / "install.sh", self.home / "install.sh")
+        (folder / "bin" / "brain").chmod(0o644)  # архив потерял права на запуск
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAIN_HOME", "BRAIN_REPO")}
+        env.update(HOME=str(self.home), BRAIN_NO_TTY="1", BRAIN_NO_SETUP="1", CDPATH=str(self.tmp),
+                   BRAIN_REPO=str(self.tmp / "нет-такого-репозитория"), BRAIN_BIN_DIR=str(self.home / "b"))
+        result = subprocess.run(["sh", "install.sh"], cwd=self.home, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ставлю из этой папки", result.stdout)
+        self.assertTrue(os.access(folder / "bin" / "brain", os.X_OK))
+
+    def test_link_into_downloads_is_refused(self):
+        (self.home / "Downloads").mkdir()
+        folder = self.unpacked(self.home / "Downloads")
+        os.symlink(folder, self.home / "brain-link")
+        result = self.install_here(self.home / "brain-link")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Перенеси её", result.stderr)
+
     def test_explicit_target_still_downloads(self):
         # BRAIN_HOME задан — скрипт, запущенный из папки проекта, клонирует, как и раньше.
         result = self.install()

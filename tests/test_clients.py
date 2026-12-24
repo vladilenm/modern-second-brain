@@ -84,6 +84,9 @@ class ClientsTests(unittest.TestCase):
         self.init()
         self.assertEqual(len(self.rows()), 1)
 
+    def test_strange_client_name_does_not_break_the_answer(self):
+        clients.connected(self.cfg["db_path"], "\ud83d", "1")  # одиночный суррогат не кодируется в UTF-8
+
 
 if __name__ == "__main__":
     unittest.main()

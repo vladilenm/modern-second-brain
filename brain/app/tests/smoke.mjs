@@ -25,6 +25,7 @@ async function start(mode) {
 
 const main = await start([]);
 const firstRun = await start(["setup"]);
+const hasty = await start(["setup"]); // человек вставил ключ и сразу нажал «Готово»
 const { url } = main;
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome", headless: true });
 const failures = [];
@@ -187,8 +188,9 @@ try {
   await sp.goto(new URL(firstRun.url).origin + "/#base");
   await sp.waitForURL(/#setup$/);
 
+  // «Готово» с непроверенным плохим ключом: остаёмся в настройке и показываем причину.
   await sp.locator("#mkey").fill("sk-wrong");
-  await sp.locator("#mcheck").click();
+  await sp.locator("#finish").click();
   await sp.locator("#s-model .su-res.bad", { hasText: "HTTP 401" }).waitFor();
   await sp.locator("#s-model .su-saved button", { hasText: "Заменить" }).click();
   await sp.locator("#mkey").fill("sk-test");
@@ -200,6 +202,15 @@ try {
   await sp.locator("#mpick").selectOption("gpt-6-nova");
   await sp.locator("#s-model .su-res.ok", { hasText: "модель gpt-6-nova есть у провайдера" }).waitFor();
   assert.equal(JSON.parse(await readFile(join(firstRun.dir, "config.json"), "utf8")).llm.model, "gpt-6-nova");
+  // Чужой список моделей не показывается: ни в подсказках другого провайдера, ни в выборе SimpleClaw.
+  assert.equal(await sp.locator("#mmodels option").count(), 2);
+  await sp.locator("#s-model .su-more summary").click();
+  await sp.locator("#s-model .su-seg button", { hasText: "OpenAI" }).click();
+  assert.equal(await sp.locator("#mmodels option").count(), 0, "у другого провайдера нет подсказок от SimpleClaw");
+  await sp.locator("#s-model .su-seg button", { hasText: "SimpleClaw" }).click();
+  await sp.locator("#s-model .su-more summary").click(); // при возврате к SimpleClaw раздел сворачивается
+  await sp.locator("#mname").fill("foo-bar");
+  assert.equal(await sp.locator("#mpick").inputValue(), "gpt-6-nova", "список показывает сохранённую модель");
   assert.match(await sp.locator("#mcpclients").innerText(), /Пока никто не подключался/);
   assert.equal(await sp.locator("#s-check").count(), 0, "на первом запуске карточки проверки нет");
 
@@ -215,7 +226,8 @@ try {
   assert.doesNotMatch(saved, /sk-test|sk-wrong/, "ключ не попал в config.json");
 
   await sp.setViewportSize({ width: 375, height: 812 });
-  assert.equal(await sp.evaluate(() => document.documentElement.scrollWidth), 375);
+  // Боковое меню прячется на следующем кадре после смены ширины: ждём его, а не меряем сразу.
+  await sp.waitForFunction(() => document.documentElement.scrollWidth === 375, null, { timeout: 3000 });
   await sp.setViewportSize({ width: 1280, height: 900 });
 
   await sp.locator("#finish").click();
@@ -258,11 +270,22 @@ try {
   await sp.locator(".dialog button", { hasText: "Понятно" }).click();
   assert.equal(await sp.locator(".dialog").count(), 0);
 
+  // Ключ вставлен, «Проверить» не нажато: «Готово» само сохраняет ключ и заканчивает настройку.
+  const hp = await setupCtx.newPage();
+  hp.on("pageerror", (error) => failures.push(error.stack));
+  await hp.goto(hasty.url);
+  await hp.locator("#mkey").fill("sk-test");
+  await hp.locator("#finish").click();
+  await hp.waitForURL(/#base$/);
+  const quick = JSON.parse(await readFile(join(hasty.dir, "config.json"), "utf8"));
+  assert.deepEqual(quick.setup, { done: true });
+  assert.equal(quick.llm.model, "gpt-6-luna", "модель сохранена вместе с ключом");
+
   assert.deepEqual(failures, []);
   console.log("ok");
 } finally {
   await browser.close();
-  for (const run of [main, firstRun]) {
+  for (const run of [main, firstRun, hasty]) {
     run.proc.kill();
     await rm(run.dir, { recursive: true, force: true });
   }

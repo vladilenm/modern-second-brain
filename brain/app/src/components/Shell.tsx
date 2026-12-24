@@ -125,7 +125,7 @@ export function Shell({ sync, page, onSync, setupStep, children }: {
           <div className="su-cmd"><code>brain update</code><CopyButton text="brain update" /></div>
           <p className="hint">Выполни в терминале или скажи агенту: «Обнови второй мозг». Потом открой панель заново.</p>
           <div className="row">
-            <button className="btn" type="button" onClick={() => setUpdateOpen(false)}>Понятно</button>
+            <button className="btn" type="button" autoFocus onClick={() => setUpdateOpen(false)}>Понятно</button>
           </div>
         </Dialog>
       )}

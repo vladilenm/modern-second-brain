@@ -18,6 +18,7 @@
 .su-clients { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13.5px; }
 .su-clients li { display: flex; align-items: center; gap: 10px; }
 .su-step { padding: 20px 22px; border-radius: var(--r-l); }
+.su-step:focus { outline: none; } /* фокус ставит «К шагу», это не элемент управления */
 .su-head { display: flex; align-items: center; gap: 12px; }
 .su-n { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--hair); font: 500 12px var(--font-mono); color: var(--ink-muted); }
 .su-step.done .su-n { background: var(--success-soft); color: var(--success); }

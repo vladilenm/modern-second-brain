@@ -7,12 +7,19 @@ const MARKS: Record<StepMark, [string, string]> = {
   done: ["готово", "ok"], skip: ["пропущено", ""], need: ["нужно действие", "soft"], opt: ["по желанию", ""],
 };
 
+// Прокрутить к шагу и перевести туда фокус: с клавиатуры следующий Tab идёт уже внутри шага.
+export function showStep(id: string) {
+  const step = document.getElementById(id);
+  step?.scrollIntoView({ behavior: "smooth", block: "start" });
+  step?.focus({ preventScroll: true });
+}
+
 export function SetupStep({ n, id, title, mark, lead, children }: {
   n: number; id: string; title: ReactNode; mark: StepMark; lead?: string; children: ReactNode;
 }) {
   const [label, tone] = MARKS[mark];
   return (
-    <section className={`su-step glass${mark === "done" ? " done" : ""}`} id={id}>
+    <section className={`su-step glass${mark === "done" ? " done" : ""}`} id={id} tabIndex={-1}>
       <div className="su-head">
         <span className="su-n">{n}</span>
         <h2>{title}</h2>

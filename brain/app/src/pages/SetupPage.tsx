@@ -1,13 +1,13 @@
 // «Настройка»: первый запуск (пять шагов и «Готово — забрать данные») и «Настройки» потом (сохраняется сразу).
 // Спека: docs/superpowers/specs/2026-12-03-setup-in-panel-design.md, макет data/mockups/setup-v1.html.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Switch } from "glisse";
 import { api, type Check, type SetupMcp, type SetupSource, type SetupState } from "../api";
 import type { ToastState } from "../components/Toast";
 import { CheckCard } from "../components/CheckCard";
 import { McpStep } from "../components/McpStep";
 import { ModelStep, modelReady } from "../components/ModelStep";
-import { CheckResult, SetupStep, type StepMark } from "../components/SetupParts";
+import { CheckResult, SetupStep, showStep, type StepMark } from "../components/SetupParts";
 import { SourcesStep, ready } from "../components/SourcesStep";
 import { plural } from "../format";
 
@@ -22,6 +22,7 @@ export function SetupPage({ notify, onStep, onDone }: {
   const [owner, setOwner] = useState("");
   const [modelCheck, setModelCheck] = useState<Check | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const pendingKey = useRef<(() => Promise<Check>) | null>(null);
 
   const load = useCallback(() => {
     setError("");
@@ -85,6 +86,14 @@ export function SetupPage({ notify, onStep, onDone }: {
   };
   const finish = async () => {
     setFinishing(true);
+    // Ключ вставлен, но «Проверить» не нажато: сохраняем сами. Не подошёл — показываем причину; повторное «Готово» пройдёт.
+    const key = await pendingKey.current?.();
+    if (key && !key.ok) {
+      notify({ text: "Ключ модели не прошёл проверку. Исправь его или нажми «Готово» ещё раз — продолжим без пересказов." });
+      showStep("s-model");
+      setFinishing(false);
+      return;
+    }
     try {
       const result = await api.setupFinish({
         sources: Object.fromEntries(state.sources.map((s) => [s.source, !!on[s.source] && ready(s)])),
@@ -113,7 +122,7 @@ export function SetupPage({ notify, onStep, onDone }: {
       {!first && <CheckCard />}
 
       <div className="su-steps">
-        <ModelStep model={state.model} mark={marks[0]} onSaved={(model, check) => {
+        <ModelStep model={state.model} mark={marks[0]} pending={pendingKey} onSaved={(model, check) => {
           setState((cur) => cur && { ...cur, model });
           setModelCheck(check);
         }} />

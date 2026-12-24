@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 import pathlib as _pathlib, sys as _sys  # noqa: E401
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))  # и для `-m unittest tests.test_X`
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
-from brain import base_views, config, connectors, llm_settings, secret_store, setup_views  # noqa: E402
+from brain import base_views, clients, config, connectors, db, llm_settings, secret_store, setup_views  # noqa: E402
 from brain.connectors.github import GitHubConnector  # noqa: E402
 from brain.connectors.gmail import GmailConnector  # noqa: E402
 from brain.connectors.telegram import TelegramConnector  # noqa: E402
@@ -126,6 +126,39 @@ class SetupViewsTests(unittest.TestCase):
         self.assertEqual(self.keychain[("brain-llm", "https://simple-claw.ru/v1")], "sk-secret")
         self.assertNotIn("sk-secret", json.dumps(result) + self.path.read_text())
         self.assertEqual(self.stored()["setup"], {"done": False})
+
+    def test_save_model_returns_provider_models_for_the_picker(self):
+        with mock.patch.object(llm_settings, "models", return_value={"models": ["gpt-6-luna", "other"]}):
+            result = setup_views.save_model({"base_url": "https://simple-claw.ru/v1", "model": "gpt-6-luna",
+                                             "api_key": "sk-secret"})
+        self.assertEqual(result["models"], ["gpt-6-luna", "other"])
+        with mock.patch.object(llm_settings, "models", side_effect=RuntimeError("Провайдер вернул HTTP 401.")):
+            result = setup_views.save_model({"base_url": "https://simple-claw.ru/v1", "model": "gpt-6-luna"})
+        self.assertEqual(result["models"], [])
+
+    def test_model_list_uses_saved_provider_and_hides_errors(self):
+        asked = []
+
+        def models(payload):
+            asked.append(payload)
+            return {"models": ["a", "b"]}
+
+        with mock.patch.object(llm_settings, "models", models):
+            self.assertEqual(setup_views.model_list(), {"models": ["a", "b"]})
+        self.assertEqual(asked, [{"base_url": "https://simple-claw.ru/v1"}])  # ничего не настроено — SimpleClaw
+        with mock.patch.object(llm_settings, "models", side_effect=RuntimeError("Не удалось соединиться с API.")):
+            self.assertEqual(setup_views.model_list(), {"models": [], "error": "Не удалось соединиться с API."})
+
+    def test_mcp_state_lists_connected_clients_without_creating_the_database(self):
+        state = setup_views.mcp_state()
+        self.assertEqual(state["clients"], [])
+        self.assertIn("mcp add", state["claude_code"])
+        self.assertFalse((self.tmp / "brain.db").exists())
+        db.connect(str(self.tmp / "brain.db")).close()
+        clients.connected(str(self.tmp / "brain.db"), "codex-mcp-client", "1.0")
+        [client] = setup_views.mcp_state()["clients"]
+        self.assertEqual((client["name"], client["title"], client["calls"]), ("codex-mcp-client", "Codex", 0))
+        self.assertEqual(setup_views.state()["mcp"]["clients"], [client])
 
     def test_model_key_refused_by_keychain_stays_in_config_with_manual_command(self):
         with mock.patch.object(secret_store, "put", side_effect=RuntimeError("связка ключей не приняла запись (1)")), \

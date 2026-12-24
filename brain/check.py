@@ -141,7 +141,7 @@ def _mcp(conn: Optional[sqlite3.Connection]) -> dict:
     if not rows:
         return _item("mcp", title, "warn", "ни одна нейронка ещё не подключалась",
                      _fix("Выполни команду и перезапусти программу", step="s-mcp",
-                          command=setup_views.mcp_state()["claude_code"]), clients=[])
+                          command=setup_views.mcp_commands()["claude_code"]), clients=[])
     parts = []
     for r in rows:
         if r["last_call_at"]:

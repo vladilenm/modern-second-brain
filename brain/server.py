@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import base_views, config, dashboard, db, folders, graph_views, setup_views, topic_views, views
+from . import base_views, check, config, dashboard, db, folders, graph_views, setup_views, topic_views, update, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
 DEFAULT_PORT = 8787
@@ -173,7 +173,10 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/status":
                 # Интерфейс спрашивает раз в 30 секунд: заодно пересчитываем темы, если прошла синхронизация.
                 self.app.similar.warm(self.app.connect, self.app.cfg)
-                return dict(views.sync_state(conn, self.app.cfg), setup_needed=setup_views.needed())
+                return dict(views.sync_state(conn, self.app.cfg), setup_needed=setup_views.needed(),
+                            update=update.state(self.app.cfg))
+            if method == "POST" and path == "/api/check":
+                return check.run(self.app.cfg, conn)
             if method == "GET" and path == "/api/search":
                 return views.search(conn, self.app.cfg, q("q"), atom_type=q("type") or None,
                                     days=_int(q("days"), "days"), source=q("source") or None,
@@ -205,6 +208,10 @@ class Handler(BaseHTTPRequestHandler):
     def api_setup(self, method: str, path: str) -> dict:
         if method == "GET" and path == "/api/setup":
             return setup_views.state()
+        if method == "GET" and path == "/api/setup/mcp":  # лёгкий опрос шага 3: без поиска источников
+            return setup_views.mcp_state(self.app.cfg)
+        if method == "GET" and path == "/api/setup/models":
+            return setup_views.model_list()
         m = re.fullmatch(r"/api/setup/sources/([a-z_]+)(/check)?", path)
         if method != "POST" or not (m or path in ("/api/setup/model", "/api/setup/autostart",
                                                   "/api/setup/knowledge", "/api/setup/finish")):

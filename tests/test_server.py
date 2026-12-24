@@ -26,7 +26,7 @@ from test_views import make_cfg, seed  # noqa: E402
 import pathlib as _pathlib, sys as _sys  # noqa: E401
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parent))  # и для `-m unittest tests.test_X`
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
-from brain import base_views, cli, db, facts, projects, server, setup_views  # noqa: E402
+from brain import base_views, check, cli, clients, db, facts, projects, server, setup_views, update  # noqa: E402
 
 
 class ServerCase(unittest.TestCase):
@@ -273,6 +273,29 @@ class SetupApiTests(ServerCase):
         self.call("/api/setup/knowledge", "POST", {"enabled": False, "owner": "Иван"})
         self.assertEqual(self.app.cfg["knowledge"]["owner"], "Иван")
         self.assertEqual(self.app.cfg["db_path"], self.cfg["db_path"])
+
+    def test_mcp_poll_is_light_and_models_are_separate(self):
+        clients.connected(self.cfg["db_path"], "claude-code", "2.1.0")
+        with mock.patch.object(setup_views, "_detect_all", side_effect=AssertionError("опрос шага запустил поиск")):
+            status, body, _ = self.call("/api/setup/mcp")
+        self.assertEqual((status, [c["title"] for c in body["clients"]]), (200, ["Claude Code"]))
+        self.assertIn("mcp add", body["codex"])
+        with mock.patch.object(setup_views, "model_list", return_value={"models": ["gpt-6-luna"]}):
+            self.assertEqual(self.call("/api/setup/models")[1], {"models": ["gpt-6-luna"]})
+        self.assertEqual(self.call("/api/setup/mcp", cookie=False)[0], 401)
+
+    def test_check_runs_on_this_server_database(self):
+        result = {"ok": True, "items": [{"key": "setup", "title": "Настройка", "state": "ok", "text": "ок"}]}
+        with mock.patch.object(check, "run", return_value=result) as run:
+            status, body, _ = self.call("/api/check", "POST", {})
+        self.assertEqual((status, body), (200, result))
+        self.assertIs(run.call_args[0][0], self.app.cfg)
+        self.assertEqual(self.call("/api/check", "POST", {}, headers={"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self.call("/api/check")[0], 404)
+
+    def test_status_carries_update_state(self):
+        with mock.patch.object(update, "state", return_value={"mode": "git", "behind": 2, "checked_at": "x"}):
+            self.assertEqual(self.call("/api/status")[1]["update"]["behind"], 2)
 
     def test_status_says_whether_setup_is_needed(self):
         self.assertTrue(self.call("/api/status")[1]["setup_needed"])

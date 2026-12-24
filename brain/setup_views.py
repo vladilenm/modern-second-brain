@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from . import autostart, base_views, config, connectors, llm_settings, secret_store
+from . import autostart, base_views, clients, config, connectors, db, llm_settings, secret_store
 
 SIMPLECLAW = "https://simple-claw.ru/v1"
 DEFAULT_MODEL = "gpt-6-luna"
@@ -130,13 +130,36 @@ def model_state() -> dict:
     }
 
 
-def mcp_state() -> dict:
+def mcp_commands() -> dict:
+    """Чем подключить второй мозг к Claude Code, Codex и Claude Desktop."""
     command = str(config.ROOT / "bin" / "brain")
     quoted = shlex.quote(command)
     desktop = {"mcpServers": {"brain": {"command": command, "args": ["mcp"]}}}
     return {"command": command, "claude_code": f"claude mcp add -s user brain -- {quoted} mcp",
             "codex": f"codex mcp add brain -- {quoted} mcp",
             "claude_desktop": json.dumps(desktop, ensure_ascii=False, indent=2)}
+
+
+def mcp_state(cfg: Optional[dict] = None) -> dict:
+    """GET /api/setup/mcp: команды и кто уже подключался. Базу не создаёт: нет базы — никто не подключался."""
+    cfg = cfg or config.load()
+    found: List[dict] = []
+    if Path(cfg["db_path"]).expanduser().exists():
+        conn = db.connect(cfg["db_path"])
+        try:
+            found = clients.listing(conn)
+        finally:
+            conn.close()
+    return dict(mcp_commands(), clients=found)
+
+
+def model_list() -> dict:
+    """GET /api/setup/models: модели текущего провайдера по сохранённому ключу. Не получилось — пустой список
+    и причина: экран просто не показывает выбор."""
+    try:
+        return {"models": llm_settings.models({"base_url": model_state()["base_url"]})["models"]}
+    except (RuntimeError, ValueError) as exc:
+        return {"models": [], "error": str(exc)}
 
 
 def autostart_state() -> dict:
@@ -158,7 +181,7 @@ def state() -> dict:
         "done": raw.get("setup", {}).get("done") is True,
         "model": model_state(),
         "sources": [source_state(name, cfg, raw, found[name], first_run) for name in connectors.ALL],
-        "mcp": mcp_state(),
+        "mcp": mcp_state(cfg),
         "autostart": autostart_state(),
         "knowledge": {"enabled": bool(knowledge.get("enabled")), "owner": str(knowledge.get("owner") or "")},
     }
@@ -170,6 +193,7 @@ def save_model(payload: dict) -> dict:
     saved = llm_settings.save(payload)
     url = llm_settings.endpoint(payload.get("base_url", ""))
     model = str(payload.get("model") or "").strip()
+    found: List[str] = []
     try:
         found = llm_settings.models({"base_url": url})["models"]
         if model in found:
@@ -184,7 +208,7 @@ def save_model(payload: dict) -> dict:
                    "ключей, выполни команду, а потом сохрани ключ в панели ещё раз")
         check = dict(check, text=check["text"].rstrip(" .") + ". " + warning + ":",
                      command=secret_store.add_command(llm_settings.KEY_SERVICE, url))
-    return {"model": model_state(), "check": check}
+    return {"model": model_state(), "check": check, "models": found}
 
 
 def _values(cls, payload: dict, enabled: bool) -> dict:

@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, config, connectors, context, db, facts, pages, projects, render
+from . import __version__, clients, config, connectors, context, db, facts, pages, projects, render
 from . import search as search_mod
 
 INSTRUCTIONS = (
@@ -277,7 +277,9 @@ def handle(msg: dict, cfg: dict) -> dict:
     method = msg.get("method")
     params = msg.get("params") or {}
     if method == "initialize":
-        CLIENT["name"] = (params.get("clientInfo") or {}).get("name")
+        info = params.get("clientInfo") or {}
+        CLIENT["name"] = info.get("name")
+        clients.connected(cfg["db_path"], info.get("name"), info.get("version"))
         return {
             "protocolVersion": params.get("protocolVersion") or "2025-06-18",
             "capabilities": {"tools": {"listChanged": False}},
@@ -289,6 +291,7 @@ def handle(msg: dict, cfg: dict) -> dict:
     if method == "tools/list":
         return {"tools": TOOLS}
     if method == "tools/call":
+        clients.called(cfg["db_path"], CLIENT["name"])
         return call_tool(params.get("name"), params.get("arguments") or {}, cfg)
     raise MethodNotFound(method)
 

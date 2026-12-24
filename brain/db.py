@@ -147,6 +147,19 @@ CREATE TABLE IF NOT EXISTS topic_folders (
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5 (text, topic, tokenize = 'trigram');
 """
 
+# Кто подключался по MCP (brain/clients.py). Отдельной строкой: отметку ставит и сам MCP-сервер,
+# которому вся схема для этого не нужна.
+MCP_CLIENTS = """
+CREATE TABLE IF NOT EXISTS mcp_clients (
+    name TEXT PRIMARY KEY,        -- clientInfo.name из initialize
+    version TEXT,
+    connected_at TEXT NOT NULL,   -- последний initialize
+    last_call_at TEXT,            -- последний tools/call
+    calls INTEGER NOT NULL DEFAULT 0
+);
+"""
+SCHEMA += MCP_CLIENTS
+
 
 def migrate(conn: sqlite3.Connection) -> None:
     """Базы, созданные до колонки kind: все их записи — разговоры с ИИ.

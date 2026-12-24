@@ -96,6 +96,43 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Документы", result.stderr)
 
+    def unpacked(self, where: Path) -> Path:
+        """Папка с кодом как из архива: без .git, со своим install.sh."""
+        folder = where / "second-brain"
+        shutil.copytree(self.repo, folder, ignore=shutil.ignore_patterns(".git"))
+        shutil.copy(ROOT / "install.sh", folder / "install.sh")
+        return folder
+
+    def install_here(self, folder: Path):
+        env = {k: v for k, v in os.environ.items() if k not in ("BRAIN_HOME", "BRAIN_REPO")}
+        env.update(HOME=str(self.home), BRAIN_NO_TTY="1", BRAIN_NO_SETUP="1",
+                   BRAIN_REPO=str(self.tmp / "нет-такого-репозитория"), BRAIN_BIN_DIR=str(self.home / ".local" / "bin"))
+        return subprocess.run(["sh", str(folder / "install.sh")], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_unpacked_folder_is_installed_in_place(self):
+        folder = self.unpacked(self.home)
+        result = self.install_here(folder)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ставлю из этой папки", result.stdout)
+        self.assertEqual(os.readlink(self.home / ".local" / "bin" / "brain"), str(folder / "bin" / "brain"))
+        self.assertFalse((self.home / "brain").exists())  # ничего не скачивалось
+        self.assertFalse((folder / ".git").exists())
+        again = self.install_here(folder)  # повторный запуск из той же папки
+        self.assertEqual(again.returncode, 0, again.stderr)
+
+    def test_unpacked_folder_in_downloads_is_refused(self):
+        (self.home / "Downloads").mkdir()
+        result = self.install_here(self.unpacked(self.home / "Downloads"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Перенеси её, например в ~/brain", result.stderr)
+        self.assertFalse((self.home / ".local" / "bin" / "brain").exists())
+
+    def test_explicit_target_still_downloads(self):
+        # BRAIN_HOME задан — скрипт, запущенный из папки проекта, клонирует, как и раньше.
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Скачиваю", result.stdout)
+
     def test_script_runs_only_when_fully_downloaded(self):
         # curl | sh: оборванная загрузка не должна выполнить обрезанный скрипт — всё в main, вызов в последней строке.
         lines = [l for l in (ROOT / "install.sh").read_text(encoding="utf-8").splitlines() if l.strip()]

@@ -2,6 +2,7 @@
 # Установка второго мозга одной командой:
 #   curl -fsSL https://raw.githubusercontent.com/vladilenm/modern-second-brain/main/install.sh | sh
 # Повторный запуск обновляет код; данные (data/, config.json, inbox/) не трогаются.
+# Из распакованной папки с кодом (архив, своя копия): sh install.sh — ставит эту папку на месте, без скачивания.
 # В конце собирает значок BrainBar и открывает в браузере экран «Настройка».
 # BRAIN_HOME — куда ставить (~/brain), BRAIN_REF — ветка (main), BRAIN_NO_SETUP=1 — без значка и браузера.
 set -eu
@@ -12,6 +13,17 @@ main() {
     REF="${BRAIN_REF:-main}"
     TARGET="${BRAIN_HOME:-$HOME/brain}"
     BIN_DIR="${BRAIN_BIN_DIR:-$HOME/.local/bin}"
+    # Запущен файлом из папки проекта, и место установки не задано — ставим эту папку на месте.
+    # Через curl | sh пути к файлу нет ($0 — это sh), поэтому там всегда скачивание.
+    LOCAL=""
+    case "$0" in
+        */install.sh|install.sh)
+            SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+            if [ -z "${BRAIN_HOME:-}" ] && [ -f "$SELF_DIR/brain/cli.py" ]; then
+                LOCAL=1
+                TARGET="$SELF_DIR"
+            fi ;;
+    esac
 
     say() { printf '%s\n' "$*"; }
     fail() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
@@ -33,10 +45,15 @@ main() {
 
     case "$TARGET" in
         "$HOME/Documents"|"$HOME/Documents/"*|"$HOME/Desktop"|"$HOME/Desktop/"*|"$HOME/Downloads"|"$HOME/Downloads/"*)
+            if [ -n "$LOCAL" ]; then
+                fail "папка лежит в Документах, на Рабочем столе или в Загрузках: macOS не пускает туда фоновую синхронизацию. Перенеси её, например в ~/brain, и запусти install.sh снова"
+            fi
             fail "не ставь в Документы, Рабочий стол или Загрузки: macOS не пускает туда фоновую синхронизацию. Например: BRAIN_HOME=\$HOME/brain" ;;
     esac
 
-    if [ -d "$TARGET/.git" ] && [ -f "$TARGET/brain/cli.py" ]; then
+    if [ -n "$LOCAL" ]; then
+        say "Ставлю из этой папки: $TARGET"
+    elif [ -d "$TARGET/.git" ] && [ -f "$TARGET/brain/cli.py" ]; then
         say "Обновляю $TARGET"
         git -C "$TARGET" pull --ff-only --quiet
     elif [ -e "$TARGET" ]; then

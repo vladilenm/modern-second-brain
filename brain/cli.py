@@ -1,4 +1,4 @@
-"""Командная строка: brain sync | search | recent | project | overview | topic | topics | knowledge | fact | show | status | summarize | mcp | serve | autostart | update."""
+"""Командная строка: brain sync | search | recent | project | overview | topic | topics | knowledge | fact | show | status | check | summarize | mcp | serve | autostart | update."""
 from __future__ import annotations
 
 import argparse
@@ -245,6 +245,13 @@ def cmd_autostart(args, cfg) -> int:
     return 0
 
 
+def cmd_check(args, cfg) -> int:
+    from . import check
+    result = check.report(fast=args.fast)
+    print(json.dumps(result, ensure_ascii=False, indent=1) if args.json else check.render(result))
+    return 0 if result["ok"] else 1
+
+
 def cmd_update(args, cfg) -> int:
     import subprocess
     from . import autostart
@@ -356,6 +363,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="что в базе и живы ли коннекторы")
     s.set_defaults(func=cmd_status)
 
+    s = sub.add_parser("check", help="всё ли работает: настройка, модель, источники, синхронизация, подключение, версия")
+    s.add_argument("--fast", action="store_true", help="без сети: только то, что видно на этом компьютере")
+    s.add_argument("--json", action="store_true", help="ответ в JSON — для агента")
+    s.set_defaults(func=cmd_check)
+
     s = sub.add_parser("dashboard", help="собрать HTML-панель базы (data/dashboard.html)")
     s.add_argument("--open", action="store_true", help="сразу открыть в браузере")
     s.set_defaults(func=cmd_dashboard)
@@ -389,7 +401,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not getattr(args, "func", None):
         parser.print_help()
         return 1
-    return args.func(args, None if args.command == "model" else config.load())
+    # model и check читают настройки сами: check должен ответить и при битом config.json.
+    return args.func(args, None if args.command in ("model", "check") else config.load())
 
 
 if __name__ == "__main__":

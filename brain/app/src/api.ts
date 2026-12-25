@@ -18,6 +18,7 @@ export type Sync = {
   errors: { source: string; error: string }[];
   sources: string[];
   setup_needed: boolean;
+  demo?: boolean;  // выдуманная база (brain demo)
   update?: { mode: "git" | "unknown" | "archive"; behind?: number };  // brain/update.py
 };
 export type Home = {

@@ -576,6 +576,7 @@ body.graph-on { overflow: hidden; }
 .answer > * + * { margin-top: 12px; }
 .answer h3 { font-size: 16px; font-weight: 600; }
 .answer ul, .answer ol { padding-left: 22px; }
+.answer ul { list-style: disc; }
 .answer li + li { margin-top: 6px; }
 .answer code, .answer pre { font: 400 13px/1.5 var(--font-mono); background: var(--sunken); border-radius: var(--r-s); }
 .answer code { padding: 1px 5px; }
@@ -605,3 +606,4 @@ body.graph-on { overflow: hidden; }
 @media (max-width: 1000px) { .ask { grid-template-columns: minmax(0, 1fr); } .ask-chats { position: static; max-height: none; padding-bottom: 30px; } .ask-main { min-height: 70vh; } }
 .thead .row { display: flex; gap: 8px; }
 .thead .row .btn { text-decoration: none; }
+.demo-note { margin: 16px 0 0; padding: 8px 14px; border-radius: var(--r-m); background: var(--warning-soft); color: var(--warning); font-size: 13.5px; }

@@ -67,6 +67,9 @@ export function App() {
     <>
       <Shell sync={sync} page={route.page} onSync={toSources} setupStep={needed ? setupStep : null}>
       <main className={route.page === "graph" ? "gmain" : "wrap"}>
+        {sync?.demo && route.page !== "graph" && (
+          <p className="demo-note" id="demo">Демо-база: люди, компании и цифры выдуманы. Меняй что угодно — при следующем запуске всё вернётся.</p>
+        )}
         {route.page === "home" && (
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
@@ -74,7 +77,10 @@ export function App() {
         {route.page === "ask" && <AskPage chat={route.chat} topic={route.topic} notify={setToast} openRecord={openRecord} />}
         {route.page === "digest" && <DigestPage state={route.digest} />}
         {route.page === "review" && <ReviewPage notify={setToast} />}
-        {route.page === "setup" && <SetupPage notify={setToast} onStep={setSetupStep} onDone={setupDone} />}
+        {route.page === "setup" && sync?.demo && (
+          <header className="phead"><h1>Настройки</h1><p className="lede">В демо их нет: здесь ничего не подключено. Своя база ставится по инструкции в README.</p></header>
+        )}
+        {route.page === "setup" && sync && !sync.demo && <SetupPage notify={setToast} onStep={setSetupStep} onDone={setupDone} />}
         {route.page === "base" && <BasePage filters={route.filters} notify={setToast} openRecord={openRecord} />}
         {route.page === "graph" && (
           <Suspense fallback={<p className="gmsg hint">Загружаю граф…</p>}>

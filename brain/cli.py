@@ -1,4 +1,4 @@
-"""Командная строка: brain sync | search | recent | project | overview | digest | topic | topics | knowledge | fact | show | status | check | summarize | mcp | serve | autostart | update."""
+"""Командная строка: brain sync | search | recent | project | overview | digest | topic | topics | knowledge | fact | show | status | check | summarize | mcp | serve | demo | autostart | update."""
 from __future__ import annotations
 
 import argparse
@@ -222,6 +222,11 @@ def cmd_serve(args, cfg) -> int:
     return server.serve(cfg, port=args.port, open_browser=args.open, dev=args.dev)
 
 
+def cmd_demo(args, cfg) -> int:
+    from . import demo
+    return demo.run(cfg, args.port, open_browser=not args.no_open)
+
+
 def cmd_mcp(args, cfg) -> int:
     from . import mcp_server
     mcp_server.main()
@@ -395,6 +400,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dev", action="store_true",
                    help="разработка интерфейса: пускать Vite с localhost:5173 без токена")
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("demo", help="посмотреть панель на выдуманной базе: без ключей, источников и твоих данных")
+    s.add_argument("--no-open", action="store_true", help="не открывать браузер")
+    s.add_argument("--port", type=int, default=8797, help="порт; если занят — следующий свободный")
+    s.set_defaults(func=cmd_demo)
 
     s = sub.add_parser("mcp", help="запустить MCP-сервер (stdio)")
     s.set_defaults(func=cmd_mcp)

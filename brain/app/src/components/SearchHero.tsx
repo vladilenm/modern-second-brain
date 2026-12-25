@@ -29,6 +29,7 @@ function highlight(text: string, query: string): ReactNode {
 }
 
 export function SearchHero({ home, query = "", onOpen }: { home: Home; query?: string; onOpen: (id: number) => void }) {
+  const filled = home.sources.filter((s) => s.records > 0).map((s) => s.title);
   const [q, setQ] = useState(query);
   const [type, setType] = useState("");
   const [days, setDays] = useState(0);
@@ -91,7 +92,7 @@ export function SearchHero({ home, query = "", onOpen }: { home: Home; query?: s
     <div className="hero rise">
       <h1>Что вспомнить?</h1>
       <p className="sub">
-        {words(c.records, RECORDS)} из {words(c.sources_on, ["источника", "источников", "источников"])}: разговоры с ИИ, почта, GitHub, Notion, YouTube, Telegram
+        {words(c.records, RECORDS)} из {words(c.sources_on, ["источника", "источников", "источников"])}{filled.length > 0 && `: ${filled.join(", ")}`}
       </p>
       <div className="finder" id="finder" role="search" ref={box}>
         <Icon name="search" />

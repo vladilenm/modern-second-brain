@@ -112,7 +112,7 @@ export function AskPage({ chat, topic, notify, openRecord }: {
     return error ? <p className="banner" role="alert">{error}</p>
       : <div className="skel" style={{ height: 320, marginTop: 44 }} aria-busy="true" aria-label="Загрузка" />;
   }
-  if (!state.configured) {
+  if (!state.configured && state.chats.length === 0) {
     return (
       <header className="phead rise">
         <h1>Спросить</h1>
@@ -131,7 +131,7 @@ export function AskPage({ chat, topic, notify, openRecord }: {
           <h1>Спросить</h1>
           {empty && <p className="lede">Ответ — по твоим записям и фактам, со ссылками, откуда что взято.</p>}
         </header>
-        {empty && !error && (
+        {empty && !error && state.configured && (
           <div className="ask-examples" id="ask-examples">
             {(about ? TOPIC_EXAMPLES : EXAMPLES).map((q) => <button key={q} type="button" className="btn" onClick={() => void send(q)}>{q}</button>)}
           </div>
@@ -165,7 +165,8 @@ export function AskPage({ chat, topic, notify, openRecord }: {
           )}
         </div>
         {error && <p className="banner" role="alert">{error}</p>}
-        <form className="ask-form glass" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
+        {!state.configured && <p className="empty">Чтобы продолжить разговор, нужна модель: она подключается в «Настройках» своей базы.</p>}
+        {state.configured && <form className="ask-form glass" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
           <textarea id="ask-text" ref={field} rows={2} maxLength={4000} value={text} aria-label="Вопрос"
             placeholder={about ? `Спроси о «${about}»` : "Спроси о своих проектах, решениях, договорённостях"}
             onChange={(e) => setText(e.target.value)}
@@ -177,8 +178,8 @@ export function AskPage({ chat, topic, notify, openRecord }: {
             {draft ? <button className="btn" type="button" id="ask-stop" onClick={stop}>Стоп</button>
               : <button className="btn primary" type="submit" id="ask-send" disabled={!text.trim()}>Спросить</button>}
           </div>
-        </form>
-        <p className="hint ask-note">Вопрос и найденные записи уходят в {state.provider}. Из разговора в базе ничего не меняется.</p>
+        </form>}
+        {state.configured && <p className="hint ask-note">Вопрос и найденные записи уходят в {state.provider}. Из разговора в базе ничего не меняется.</p>}
         <div ref={end} />
       </section>
       <aside className="ask-chats" aria-label="Разговоры">

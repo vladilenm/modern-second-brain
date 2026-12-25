@@ -168,6 +168,9 @@ class Handler(BaseHTTPRequestHandler):
         def q(name: str) -> str:
             return (query.get(name) or [""])[0]
 
+        if self.app.cfg.get("demo") and path != "/api/setup/models" and (
+                path.startswith("/api/setup") or path in ("/api/check", "/api/sync")):
+            raise ApiError(409, "Это демо-база: настройки и синхронизация работают в своей")
         if path == "/api/setup" or path.startswith("/api/setup/"):
             return self.api_setup(method, path)
         conn = self.app.connect()
@@ -178,7 +181,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Интерфейс спрашивает раз в 30 секунд: заодно пересчитываем темы, если прошла синхронизация.
                 self.app.similar.warm(self.app.connect, self.app.cfg)
                 return dict(views.sync_state(conn, self.app.cfg), setup_needed=setup_views.needed(),
-                            update=update.state(self.app.cfg))
+                            demo=bool(self.app.cfg.get("demo")),
+                            update={"mode": "unknown"} if self.app.cfg.get("demo") else update.state(self.app.cfg))
             if method == "POST" and path == "/api/check":
                 return check.panel(self.app.cfg, conn)
             if method == "GET" and path == "/api/search":

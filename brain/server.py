@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import base_views, check, config, dashboard, db, digest, folders, graph_views, review, setup_views, topic_views, \
+from . import ask, base_views, check, config, dashboard, db, digest, folders, graph_views, review, setup_views, topic_views, \
     update, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
@@ -113,7 +113,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.check_token()
                 if method == "POST":
                     self.check_write()
-                self.send_json(200, self.api(method, url.path, query))
+                if method == "POST" and url.path == "/api/ask":
+                    self.send_events(self.read_json())
+                else:
+                    self.send_json(200, self.api(method, url.path, query))
             elif method != "GET":
                 raise ApiError(405, "Метод не поддерживается")
             elif url.path == "/" and "t" in query:
@@ -202,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/digest":
                 data = digest.build(conn, self.app.cfg, q("kind") or "day", q("date") or None)
                 return dict(data, markdown=digest.markdown(data))
+            if path == "/api/ask" or path.startswith("/api/ask/"):
+                return self.api_ask(conn, method, path)
             if path == "/api/review" or path.startswith("/api/review/"):
                 return self.api_review(conn, method, path)
             if path.startswith(("/api/feed", "/api/sources", "/api/sync")):
@@ -262,6 +267,44 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and m:
             return dict(topic_views.folder(conn, unquote(m.group(1)), self.read_json()), ok=True)
         raise ApiError(404, "Нет такого адреса")
+
+    # «Спросить»: разговоры и модель. Сам вопрос — POST /api/ask, ответ приходит частями (send_events).
+    def api_ask(self, conn: sqlite3.Connection, method: str, path: str) -> dict:
+        if method == "GET" and path == "/api/ask":
+            return ask.state(conn, self.app.cfg)
+        if method == "POST" and path == "/api/ask/model":
+            return ask.save_model(self.app.cfg, self.read_json().get("model"))
+        m = re.fullmatch(r"/api/ask/(\d+)(/delete)?", path)
+        if m and m.group(2) and method == "POST":
+            return ask.delete(conn, int(m.group(1)))
+        found = ask.chat(conn, int(m.group(1))) if m and not m.group(2) and method == "GET" else None
+        if found is None:
+            raise ApiError(404, "Такого разговора нет")
+        return found
+
+    def send_events(self, payload: dict) -> None:
+        """Поток строк JSON без Content-Length: конец ответа — закрытое соединение. Браузер ушёл — ответ останавливаем."""
+        conn = self.app.connect()
+        try:
+            events = ask.prepare(conn, self.app.cfg, payload)
+        finally:
+            conn.close()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            for event in events:
+                self.wfile.write(json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n")
+                self.wfile.flush()
+        except OSError:
+            pass
+        except Exception as exc:  # noqa: BLE001 — заголовки уже ушли: ошибку отдаём событием, а не вторым ответом
+            self.wfile.write(json.dumps({"error": f"Внутренняя ошибка: {exc}"}, ensure_ascii=False).encode("utf-8") + b"\n")
+        finally:
+            events.close()
 
     # «Разбор старого»: залежавшиеся задачи и темы на слияние.
     def api_review(self, conn: sqlite3.Connection, method: str, path: str) -> dict:

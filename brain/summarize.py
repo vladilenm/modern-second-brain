@@ -162,8 +162,22 @@ def build_input(row: sqlite3.Row, max_chars: int, topics_text: str = "", project
     return text + f"{label}:\n{body}"
 
 
-def chat(llm: dict, system: str, user: str) -> str:
+def post(llm: dict, payload: dict):
+    """Запрос к /chat/completions; ответ закрывает вызывающий."""
     url = llm["base_url"].rstrip("/") + "/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    secret = llm_settings.api_key(llm)  # config.json или связка ключей
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+    try:
+        return urllib.request.urlopen(req, timeout=float(llm.get("timeout", 180)))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="ignore")[:300]
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from None
+
+
+def chat(llm: dict, system: str, user: str) -> str:
     payload = {
         "model": llm["model"],
         "temperature": 0.2,
@@ -171,17 +185,8 @@ def chat(llm: dict, system: str, user: str) -> str:
     }
     if llm.get("json_mode"):
         payload["response_format"] = {"type": "json_object"}
-    headers = {"Content-Type": "application/json"}
-    secret = llm_settings.api_key(llm)  # config.json или связка ключей
-    if secret:
-        headers["Authorization"] = f"Bearer {secret}"
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=float(llm.get("timeout", 180))) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="ignore")[:300]
-        raise RuntimeError(f"HTTP {exc.code}: {detail}") from None
+    with post(llm, payload) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
     return data["choices"][0]["message"]["content"]
 
 

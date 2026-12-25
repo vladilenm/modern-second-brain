@@ -8,7 +8,7 @@ import { TopicPicker } from "../components/TopicPicker";
 import { TopicRecords } from "../components/TopicRecords";
 import { dm, message, n, plural, RECORDS, words } from "../format";
 import { FACTS, KIND, STATUS_WORD } from "../labels";
-import { go, topicHref } from "../route";
+import { go, toHash, topicHref } from "../route";
 
 type Modal =
   | { kind: "rename" } | { kind: "parent" } | { kind: "type" } | { kind: "merge" }
@@ -144,7 +144,10 @@ export function TopicPage({ name, sources, notify, openRecord }: {
               {page.last && <span>Последнее — <b>{dm(page.last)}</b></span>}
             </div>
           </div>
-          <Menu label="Править тему ▾" title="Править тему" items={items} />
+          <div className="row">
+            <a className="btn" id="ask-topic" href={toHash({ page: "ask", chat: null, topic: page.name })}>Спросить</a>
+            <Menu label="Править тему ▾" title="Править тему" items={items} />
+          </div>
         </div>
         {page.parts.length > 0 && (
           <div className="parts">

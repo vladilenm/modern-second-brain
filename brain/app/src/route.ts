@@ -1,6 +1,7 @@
 // Адрес страницы — в хеше: пусто или #?q=… — «Сегодня», #projects — список тем, #topic/<имя> — тема,
 // #base?type=…&topic=… — «База» с фильтрами ленты, #graph?mode=all&node=t:<тема>&days=31&off=notion — «Граф».
 // #digest?kind=week&date=2026-12-21 — «Сводка».
+// #ask/12 — разговор в «Спросить», #ask?topic=<имя> — новый о теме.
 // #review — «Разобрать старое».
 // #setup — «Настройка» (первый запуск и «Настройки» потом).
 // ?record=<id> открывает карточку записи поверх любой страницы.
@@ -14,7 +15,8 @@ export type DigestState = { kind: "day" | "week"; date: string };
 export type Page =
   | { page: "home"; q: string } | { page: "projects" } | { page: "topic"; name: string }
   | { page: "base"; filters: BaseFilters } | { page: "graph"; graph: GraphState } | { page: "setup" } | { page: "review" }
-  | { page: "digest"; digest: DigestState };
+  | { page: "digest"; digest: DigestState }
+  | { page: "ask"; chat: number | null; topic: string };
 export type Route = Page & { record: number | null };
 
 export function parseHash(hash: string): Route {
@@ -30,6 +32,8 @@ export function parseHash(hash: string): Route {
   if (path === "digest") {
     return { page: "digest", record, digest: { kind: params.get("kind") === "week" ? "week" : "day", date: params.get("date") ?? "" } };
   }
+  const ask = /^ask(?:\/(\d+))?$/.exec(path);
+  if (ask) return { page: "ask", record, chat: ask[1] ? Number(ask[1]) : null, topic: params.get("topic") ?? "" };
   if (path === "review") return { page: "review", record };
   if (path === "base") {
     const get = (k: string) => params.get(k) ?? "";
@@ -68,9 +72,11 @@ export function toHash(page: Page, record: number | null = null): string {
     if (page.digest.kind === "week") params.set("kind", "week");
     if (page.digest.date) params.set("date", page.digest.date);
   }
+  if (page.page === "ask" && page.topic) params.set("topic", page.topic);
   if (record !== null) params.set("record", String(record));
   const path = page.page === "projects" || page.page === "setup" || page.page === "review" ? page.page : page.page === "topic" ? `topic/${encodeURIComponent(page.name)}`
-    : page.page === "base" ? "base" : page.page === "graph" ? "graph" : page.page === "digest" ? "digest" : "";
+    : page.page === "base" ? "base" : page.page === "graph" ? "graph" : page.page === "digest" ? "digest"
+    : page.page === "ask" ? (page.chat === null ? "ask" : `ask/${page.chat}`) : "";
   const query = params.toString();
   return `#${path}${query ? `?${query}` : ""}`;
 }
@@ -81,6 +87,7 @@ export function pageOf(route: Route): Page {
   if (route.page === "topic") return { page: "topic", name: route.name };
   if (route.page === "base") return { page: "base", filters: route.filters };
   if (route.page === "graph") return { page: "graph", graph: route.graph };
+  if (route.page === "ask") return { page: "ask", chat: route.chat, topic: route.topic };
   if (route.page === "digest") return { page: "digest", digest: route.digest };
   if (route.page === "setup" || route.page === "review") return { page: route.page };
   return { page: "projects" };

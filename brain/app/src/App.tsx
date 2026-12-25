@@ -8,6 +8,7 @@ import { HomePage } from "./pages/HomePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { TopicPage } from "./pages/TopicPage";
 import { BasePage } from "./pages/BasePage";
+import { AskPage } from "./pages/AskPage";
 import { DigestPage } from "./pages/DigestPage";
 import { ReviewPage } from "./pages/ReviewPage";
 import { SetupPage } from "./pages/SetupPage";
@@ -70,6 +71,7 @@ export function App() {
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
         {route.page === "projects" && <ProjectsPage />}
+        {route.page === "ask" && <AskPage chat={route.chat} topic={route.topic} notify={setToast} openRecord={openRecord} />}
         {route.page === "digest" && <DigestPage state={route.digest} />}
         {route.page === "review" && <ReviewPage notify={setToast} />}
         {route.page === "setup" && <SetupPage notify={setToast} onStep={setSetupStep} onDone={setupDone} />}

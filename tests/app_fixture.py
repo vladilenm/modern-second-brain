@@ -7,12 +7,13 @@
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_views import card, make_cfg, record
-from brain import base_views, config, db, facts, llm_settings, projects, secret_store, server, setup_views, update
+from brain import ask, base_views, config, db, facts, llm_settings, projects, secret_store, server, setup_views, update
 from brain.connectors.base import Record
 from brain.connectors.github import GitHubConnector
 from brain.connectors.telegram import TelegramConnector
@@ -98,6 +99,28 @@ facts.add_fact(conn, promo["id"], "task", "Сверстать письмо", iso
 conn.commit()
 conn.close()
 
+
+
+def fake_model(llm, messages):
+    """«Спросить» без сети: сначала просит поискать, потом отвечает; «медленно» — ответ, который останавливают."""
+    question = [m["content"] for m in messages if m["role"] == "user"]
+    if "медленно" in question[-1]:
+        for i in range(100):
+            yield f"слово{i} "
+            time.sleep(0.1)
+    elif "ошибка" in question[-1].split("#")[0]:
+        raise RuntimeError("HTTP 402: баланс закончился")
+    elif messages[-2]["role"] != "assistant" or "look" not in messages[-2]["content"]:
+        yield '{"look": [{"tool": "topic", "name": "Клуб"}]}'
+    else:
+        yield f"**Субтитры** вшиваем через ffmpeg [id {a}].\n\n"
+        yield "- Пишем без ё [№4]\n- <img src=x onerror=alert(1)> [id 999]"
+
+
+if sys.argv[2:] != ["setup"]:
+    cfg["llm"].update(base_url="https://simple-claw.ru/v1", model="gpt-6-luna")
+    llm_settings.models = lambda payload: {"models": ["gpt-6-luna", "gpt-6-nova"]}
+ask.stream = fake_model
 httpd, app = server.make_server(cfg, port=0)
 print(json.dumps({"url": server.open_url(app.port, app.token)}), flush=True)
 httpd.serve_forever()

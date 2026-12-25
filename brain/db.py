@@ -170,6 +170,23 @@ CREATE TABLE IF NOT EXISTS digests (
     created_at TEXT NOT NULL,
     PRIMARY KEY (kind, start)
 );
+-- Разговоры раздела «Спросить» (brain/ask.py): в архив и факты не попадают.
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    topic_id INTEGER,             -- разговор о теме; без неё — обо всём
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    role TEXT NOT NULL,           -- user или assistant
+    text TEXT NOT NULL,
+    meta TEXT,                    -- JSON: модель, источники, остановлен ли ответ
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id);
 -- В поиске только актуальные факты.
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5 (text, topic, tokenize = 'trigram');
 """

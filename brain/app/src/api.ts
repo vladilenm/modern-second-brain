@@ -77,6 +77,17 @@ export type TopicPage = {
 export type FreeFolder = { key: string; name: string; records: number; manual: boolean };
 export type Edit = { ok: boolean; message: string; name: string | null; merge?: number };
 
+// «Спросить» (brain/ask.py).
+export type AskSource = { kind: "record" | "fact"; id: number; title: string; date: string; source?: string; topic?: string };
+export type AskMessage = { id: number; role: "user" | "assistant"; text: string; sources?: AskSource[]; stopped?: boolean };
+export type AskState = {
+  configured: boolean; provider: string; model: string;
+  chats: { id: number; title: string; topic: string | null; updated_at: string }[];
+};
+export type AskEvent = {
+  step?: string; delta?: string; reset?: boolean; error?: string; done?: { chat: number; message: AskMessage };
+};
+
 // «Сводка» (brain/digest.py).
 export type DigestItem = { id: number; kind: string; word: string; text: string; was: string | null; part: string | null };
 export type Digest = {
@@ -185,7 +196,34 @@ async function request<T>(path: string, init?: RequestInit, retry = true): Promi
   return data as T;
 }
 
+// Ответ модели приходит строками JSON по мере готовности.
+async function askStream(body: { text: string; chat?: number; topic?: string }, on: (e: AskEvent) => void, signal: AbortSignal) {
+  const res = await fetch("/api/ask", { method: "POST", credentials: "same-origin", signal,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .catch((e: Error) => { throw e.name === "AbortError" ? e : new ApiError(0, "Сервер остановлен. Открой базу из значка в меню."); });
+  if (!res.ok || !res.body) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(res.status, data.error || `Ошибка ${res.status}`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    rest += decoder.decode(value, { stream: !done });
+    const lines = rest.split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) if (line) on(JSON.parse(line) as AskEvent);
+    if (done) return;
+  }
+}
+
 export const api = {
+  ask: () => request<AskState>("/api/ask"),
+  askChat: (id: number) => request<{ topic: string | null; messages: AskMessage[] }>(`/api/ask/${id}`),
+  askStream,
+  askModel: (model: string) => post<{ model: string }>("/api/ask/model", { model }),
+  askDelete: (id: number) => post<{ ok: boolean }>(`/api/ask/${id}/delete`, {}),
   home: () => request<Home>("/api/home"),
   status: () => request<Sync>("/api/status"),
   search: (p: SearchParams, signal?: AbortSignal) => {

@@ -101,6 +101,42 @@ try {
   await page.locator(".rp").waitFor({ state: "detached" });
   await club().waitFor();
 
+  // «Спросить»: вопрос, ответ с источниками, запись из ответа, продолжение, «Стоп», ошибка, модель, удаление.
+  await page.goto(new URL(url).origin + "/#topic/%D0%9A%D0%BB%D1%83%D0%B1");
+  await page.locator("#ask-topic").click();
+  await page.locator("#ask-examples").waitFor();
+  await page.locator("#ask-text").fill("Что с субтитрами?");
+  await page.locator("#ask-text").press("Enter");
+  await page.locator(".ask-src li").first().waitFor();
+  await page.waitForURL(/#ask\/\d+$/);
+  assert.equal(await page.locator(".ask-src li").count(), 2, "выдуманный номер в источники не попал");
+  assert.equal(await page.locator(".answer img").count(), 0, "ответ показан текстом, без разметки");
+  assert.match(await page.locator(".ask-main .crumbs").innerText(), /Клуб/i);
+  await page.locator(".answer button.cite").first().click();
+  await page.locator(".rp h2", { hasText: "Субтитры для рилса" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator(".ask-q").count(), 1, "карточка записи разговор не сбрасывает");
+  await page.locator("#ask-text").fill("медленно");
+  await page.locator("#ask-send").click();
+  await page.locator(".answer", { hasText: "слово3" }).waitFor();
+  await page.locator("#ask-stop").click();
+  await page.locator(".ask-a", { hasText: "Ответ остановлен" }).waitFor();
+  await page.locator("#ask-text").fill("ошибка");
+  await page.locator("#ask-send").click();
+  await page.locator(".banner", { hasText: "баланс закончился" }).waitFor();
+  assert.equal(await page.locator("#ask-text").inputValue(), "ошибка", "вопрос остаётся в поле");
+  await page.waitForTimeout(400);
+  await page.reload();
+  await page.locator(".ask-a", { hasText: "Ответ остановлен" }).waitFor();
+  assert.equal(await page.locator(".ask-q").count(), 2, "остановленный ответ сохранён, неудачный — нет");
+  await page.locator("#ask-model").selectOption("gpt-6-nova");
+  await page.locator(".toast", { hasText: "gpt-6-nova" }).waitFor();
+  await page.locator("#ask-new").click();
+  await page.locator("#ask-examples").waitFor();
+  await page.locator(".ask-chat button").click();
+  await page.locator(".dialog .danger").click();
+  await page.locator(".ask-chat").waitFor({ state: "detached" });
+
   // «Сводка»: плашка на «Сегодня», вчерашний день, «раньше» и «позже», неделя.
   await page.goto(new URL(url).origin + "/#");
   await page.locator("#dg-teaser").click();

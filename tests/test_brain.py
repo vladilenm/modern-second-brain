@@ -1686,7 +1686,7 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(sorted(replies), [1, 2, 3, 4, 5, 6])
         self.assertEqual(replies[1]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual([t["name"] for t in replies[2]["result"]["tools"]],
-                         ["search", "get_record", "recent", "project", "overview", "topic", "open_items", "ideas",
+                         ["search", "get_record", "recent", "project", "overview", "digest", "topic", "open_items", "ideas",
                           "remember", "set_status"])
         writes = {"remember", "set_status"}
         self.assertTrue(all(t["annotations"]["readOnlyHint"] == (t["name"] not in writes)

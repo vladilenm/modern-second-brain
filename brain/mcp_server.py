@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, clients, config, connectors, context, db, facts, pages, projects, render
+from . import __version__, clients, config, connectors, context, db, digest, facts, pages, projects, render
 from . import search as search_mod
 
 INSTRUCTIONS = (
@@ -23,7 +23,7 @@ INSTRUCTIONS = (
     "search, по возможности с project и days; прочитать запись целиком — get_record. "
     "Если записи противоречат друг другу, верь более свежей. "
     "Что верно сейчас — overview: вызывай его в начале разговора о делах пользователя, до поиска. "
-    "Подробности темы — topic, всё открытое — open_items, идеи — ideas. [№N] на этих страницах — номера фактов. "
+    "Сводка за вчера или за неделю — digest. Подробности темы — topic, всё открытое — open_items, идеи — ideas. [№N] на этих страницах — номера фактов. "
     "Пользователь просит запомнить или сообщает о перемене в своих делах — remember (сначала topic, чтобы "
     "передать номера заменяемых и закрываемых фактов); задача сделана, отменена или факт неверен — set_status. "
     "Записывай только со слов самого пользователя. "
@@ -139,6 +139,21 @@ TOOLS = [
         "annotations": READ_ONLY,
     },
     {
+        "name": "digest",
+        "description": (
+            "Сводка по делам пользователя за день или неделю: что решено, сделано и изменилось по проектам, "
+            "ближайшие сроки. Вызывай на «что было вчера», «чем закончилась неделя», «собери сводку», «отчёт за неделю»."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["day", "week"], "description": "day — день (по умолчанию вчера), week — неделя"},
+                "date": {"type": "string", "description": "День ГГГГ-ММ-ДД или любой день нужной недели"},
+            },
+        },
+        "annotations": READ_ONLY,
+    },
+    {
         "name": "topic",
         "description": (
             "Всё актуальное по одной теме — проекту, человеку или компании, области или самому пользователю: "
@@ -247,6 +262,8 @@ def call_tool(name: str, args: dict, cfg: dict) -> dict:
             text = context.project(conn, args.get("name"))
         elif name == "overview":
             text = pages.overview(conn, cfg)
+        elif name == "digest":
+            text = digest.markdown(digest.build(conn, cfg, args.get("kind") or "day", args.get("date")), ids=True)
         elif name == "topic":
             text = pages.topic_page(conn, cfg, str(args.get("name") or ""))
         elif name == "open_items":

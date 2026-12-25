@@ -101,6 +101,21 @@ try {
   await page.locator(".rp").waitFor({ state: "detached" });
   await club().waitFor();
 
+  // «Сводка»: плашка на «Сегодня», вчерашний день, «раньше» и «позже», неделя.
+  await page.goto(new URL(url).origin + "/#");
+  await page.locator("#dg-teaser").click();
+  await page.locator("#dg-title", { hasText: "Вчера" }).waitFor();
+  assert.match(await page.locator('#dg-topics [data-topic="Клуб"]').innerText(), /Пишем без ё\s+решено/);
+  assert.match(await page.locator("#dg-soon").innerText(), /Выложить пост\s+просрочено/);
+  await page.locator("#dg-prev").click();
+  await page.waitForURL(/#digest\?date=/);
+  await page.locator("#dg-title", { hasNotText: "Вчера" }).waitFor();
+  assert.equal(await page.locator("#dg-soon").count() , 0, "в сводке за прошлые дни «Скоро» нет");
+  await page.locator("#dg-next").click();
+  await page.locator("#dg-title", { hasText: "Вчера" }).waitFor();
+  await page.locator(".ptools [role=radio]", { hasText: "Неделя" }).click();
+  await page.locator("#dg-title", { hasText: "Неделя" }).waitFor();
+
   // «Разобрать старое»: пункт, вся тема разом и «Вернуть»; мелкая тема вливается в родителя и возвращается.
   await page.goto(new URL(url).origin + "/#");
   await page.locator("#attention [role=radio]", { hasText: "Без движения" }).click();

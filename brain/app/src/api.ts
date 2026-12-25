@@ -77,6 +77,16 @@ export type TopicPage = {
 export type FreeFolder = { key: string; name: string; records: number; manual: boolean };
 export type Edit = { ok: boolean; message: string; name: string | null; merge?: number };
 
+// «Сводка» (brain/digest.py).
+export type DigestItem = { id: number; kind: string; word: string; text: string; was: string | null; part: string | null };
+export type Digest = {
+  kind: "day" | "week"; from: string; to: string; title: string; finished: boolean; fresh: boolean;
+  prev: string; next: string | null; text: string | null; records: number;
+  topics: { name: string; records: number; items: DigestItem[]; more: number }[]; topics_more: number;
+  soon: { id: number; topic: string; text: string; due: string; late: boolean }[];
+  stale: number; conflicts: { id: number; topic: string; text: string; note: string }[]; markdown: string;
+};
+
 // «Разбор старого» (brain/review.py).
 export type ReviewAction = "done" | "outdated" | "keep";
 export type ReviewGroup = { topic: string; parent: string | null; facts: (Fact & { silent_days: number })[] };
@@ -193,6 +203,7 @@ export const api = {
   setKind: (name: string, kind: string) => post<Edit>(topicPath(name, "kind"), { kind }),
   mergeTopic: (name: string, into: string) => post<Edit>(topicPath(name, "merge"), { into }),
   moveFact: (id: number, topic: string) => post<Edit>(`/api/facts/${id}/move`, { topic }),
+  digest: (kind: string, date: string) => request<Digest>(`/api/digest?${new URLSearchParams({ kind, ...(date && { date }) })}`),
   review: () => request<Review>("/api/review"),
   reviewFacts: (ids: number[], action: ReviewAction | "undo") => post<{ changed: number[] }>("/api/review/facts", { ids, action }),
   reviewMerge: (topics: string[], into: string) => post<{ merges: number[]; into: string }>("/api/review/merge", { topics, into }),

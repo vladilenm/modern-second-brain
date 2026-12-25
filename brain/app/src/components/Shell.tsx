@@ -21,6 +21,7 @@ function syncLabel(sync: Sync): string {
 // Значки разделов — линейные 1,5px, как остальные значки панели.
 const ICONS: Record<string, ReactNode> = {
   home: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
+  digest: <><rect x="5" y="3.5" width="14" height="17" rx="2.5" /><path d="M8.5 8h7M8.5 12h7M8.5 16h4" /></>,
   projects: <><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><path d="M3.5 9.5h17" /></>,
   base: <><ellipse cx="12" cy="6.5" rx="7.5" ry="3" /><path d="M4.5 6.5v11c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-11" /><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3" /></>,
   setup: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
@@ -31,7 +32,8 @@ const icon = (name: string) => (
 );
 
 const SECTIONS: { label: string; items: { value: string; title: string; hash: string }[] }[] = [
-  { label: "Обзор", items: [{ value: "home", title: "Сегодня", hash: "#" }, { value: "projects", title: "Проекты", hash: "#projects" }] },
+  { label: "Обзор", items: [{ value: "home", title: "Сегодня", hash: "#" }, { value: "digest", title: "Сводка", hash: "#digest" },
+    { value: "projects", title: "Проекты", hash: "#projects" }] },
   { label: "Архив", items: [{ value: "base", title: "База", hash: "#base" }, { value: "graph", title: "Граф", hash: "#graph" }] },
   { label: "Система", items: [{ value: "setup", title: "Настройки", hash: "#setup" }] },
 ];

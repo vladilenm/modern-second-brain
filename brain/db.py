@@ -158,6 +158,16 @@ CREATE TABLE IF NOT EXISTS topic_merge_skips (
     into_id INTEGER NOT NULL,
     PRIMARY KEY (topic_id, into_id)
 );
+-- Абзац «Главное» к сводке (brain/digest.py); сами списки собираются из фактов на лету.
+CREATE TABLE IF NOT EXISTS digests (
+    kind TEXT NOT NULL,           -- day или week
+    start TEXT NOT NULL,          -- первый день периода по местному времени
+    text TEXT,
+    error TEXT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (kind, start)
+);
 -- В поиске только актуальные факты.
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5 (text, topic, tokenize = 'trigram');
 """

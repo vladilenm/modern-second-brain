@@ -309,7 +309,7 @@ def set_conflict(conn: sqlite3.Connection, fact_id: int, note: str, now: Optiona
     conn.execute("UPDATE facts SET conflict_note = ?, updated_at = ? WHERE id = ?", (note, now or now_iso(), fact_id))
 
 
-def _names_topic(text: str, name: str) -> bool:
+def names_topic(text: str, name: str) -> bool:
     """Понятно ли из текста факта, о какой теме речь: в нём есть её имя целиком."""
     return normalize(name) in normalize(text)
 
@@ -324,7 +324,7 @@ def merge(conn: sqlite3.Connection, source: str, target: str, now: Optional[str]
     if src["id"] == dst["id"]:
         raise ValueError("это одна и та же тема")
     rows = conn.execute("SELECT id, text FROM facts WHERE topic_id = ?", (src["id"],)).fetchall()
-    named = [r["id"] for r in rows if not _names_topic(r["text"], src["name"])] \
+    named = [r["id"] for r in rows if not names_topic(r["text"], src["name"])] \
         if src["id"] in subtree_ids(conn, dst["id"]) else []
     moved = {
         "topic": dict(src), "into": dst["id"], "into_parent": dst["parent_id"], "named": named,

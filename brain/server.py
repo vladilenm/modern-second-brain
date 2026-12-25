@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import base_views, check, config, dashboard, db, folders, graph_views, review, setup_views, topic_views, \
+from . import base_views, check, config, dashboard, db, digest, folders, graph_views, review, setup_views, topic_views, \
     update, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
@@ -199,6 +199,9 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "message": views.set_status(conn, int(m.group(1)), self.read_json().get("status"))}
             if method == "GET" and path == "/api/graph":
                 return graph_views.graph(conn, self.app.cfg, self.app.similar)
+            if method == "GET" and path == "/api/digest":
+                data = digest.build(conn, self.app.cfg, q("kind") or "day", q("date") or None)
+                return dict(data, markdown=digest.markdown(data))
             if path == "/api/review" or path.startswith("/api/review/"):
                 return self.api_review(conn, method, path)
             if path.startswith(("/api/feed", "/api/sources", "/api/sync")):

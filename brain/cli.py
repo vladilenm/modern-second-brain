@@ -1,4 +1,4 @@
-"""Командная строка: brain sync | search | recent | project | overview | topic | topics | knowledge | fact | show | status | check | summarize | mcp | serve | autostart | update."""
+"""Командная строка: brain sync | search | recent | project | overview | digest | topic | topics | knowledge | fact | show | status | check | summarize | mcp | serve | autostart | update."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +6,7 @@ import json
 import sys
 from typing import List, Optional
 
-from . import config, connectors, consolidate, context, db, facts, health, pages, projects, render, status, summarize
+from . import config, connectors, consolidate, context, db, digest, facts, health, pages, projects, render, status, summarize
 from . import update as update_mod
 from . import search as search_mod
 from . import sync as sync_mod
@@ -27,6 +27,7 @@ def cmd_sync(args, cfg) -> int:
             rep.update(last_summarize=dict(zip(("done", "failed"), result)) if result else None)
             if cfg["knowledge"]["enabled"]:
                 consolidate.run(conn, cfg)
+                digest.write_due(conn, cfg)
     except Exception as exc:
         rep.finish(error=str(exc))
         raise
@@ -90,6 +91,15 @@ def cmd_project(args, cfg) -> int:
 
 def cmd_overview(args, cfg) -> int:
     print(pages.overview(db.connect(cfg["db_path"]), cfg))
+    return 0
+
+
+def cmd_digest(args, cfg) -> int:
+    try:
+        print(digest.markdown(digest.build(db.connect(cfg["db_path"]), cfg, "week" if args.week else "day", args.date)))
+    except ValueError as exc:
+        print(exc)
+        return 1
     return 0
 
 
@@ -333,6 +343,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("overview", help="что верно сейчас: обзор из фактов")
     s.set_defaults(func=cmd_overview)
+
+    s = sub.add_parser("digest", help="сводка: что сдвинулось вчера; --week — за неделю")
+    s.add_argument("--week", action="store_true", help="за неделю, а не за день")
+    s.add_argument("--date", help="день ГГГГ-ММ-ДД или любой день нужной недели")
+    s.set_defaults(func=cmd_digest)
 
     s = sub.add_parser("topic", help="страница темы: факты, история, записи")
     s.add_argument("name", help="имя темы или синоним")

@@ -65,6 +65,8 @@ DEFAULTS = {
         # Сколько строк в блоках «Обзора».
         "overview_limits": {"self": 5, "priorities": 5, "projects": 10, "open": 15, "changes": 10},
     },
+    # Копия на своём сервере для ChatGPT и Claude (brain remote). bodies — слать и полные тексты записей.
+    "remote": {"url": "", "enabled": False, "exclude_sources": ["gmail", "yandex_mail"], "bodies": False},
     "sources": {
         "claude_code": {"enabled": True, "roots": ["~/.claude/projects"], "idle_minutes": 30},
         "codex": {"enabled": True, "roots": ["~/.codex/sessions", "~/.codex/archived_sessions"], "idle_minutes": 30},

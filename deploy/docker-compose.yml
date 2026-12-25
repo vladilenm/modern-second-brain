@@ -1,0 +1,21 @@
+name: brain-remote
+services:
+  brain:
+    build: {context: .., dockerfile: deploy/Dockerfile}
+    env_file: server.env
+    volumes: ["data:/data"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    env_file: server.env
+    # Адрес, на котором слушать: если 443 на основном IP занят, задай BRAIN_BIND=<второй IP>.
+    ports: ["${BRAIN_BIND:-0.0.0.0}:80:80", "${BRAIN_BIND:-0.0.0.0}:443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    depends_on: [brain]
+    restart: unless-stopped
+volumes: {data: {}, caddy: {}}

@@ -32,6 +32,8 @@ def cmd_sync(args, cfg) -> int:
         rep.finish(error=str(exc))
         raise
     rep.finish()
+    from . import remote_client
+    remote_client.after_sync(conn, cfg)
     try:
         update_mod.refresh_if_due(cfg)  # раз в сутки: вышла ли новая версия
     except Exception:  # noqa: BLE001 — сведения об обновлении не повод считать синхронизацию неудачной
@@ -227,6 +229,57 @@ def cmd_demo(args, cfg) -> int:
     return demo.run(cfg, args.port, open_browser=not args.no_open)
 
 
+def cmd_remote(args, cfg) -> int:
+    from . import mirror, remote_client as remote
+    url = cfg["remote"]["url"]
+    if args.action == "setup":
+        import getpass
+        if not args.url:
+            print("Укажи адрес: brain remote setup https://brain.example.ru", file=sys.stderr)
+            return 1
+        remote.clean_url(args.url)
+        password = getpass.getpass("Придумай пароль для входа из ChatGPT и Claude (от 12 знаков): ")
+        if password != getpass.getpass("Ещё раз: "):
+            print("Пароли не совпали", file=sys.stderr)
+            return 1
+        print(f"Готово. Настройки сервера (без самих секретов): {remote.setup(cfg, args.url, password)}\nДальше — docs/remote.md")
+        return 0
+    if args.action == "status":
+        last = remote.last(cfg)
+        print(f"адрес: {url or 'не задан'}\nотправка после синхронизации: {'включена' if cfg['remote']['enabled'] else 'выключена'}\n"
+              f"не отправляются: {', '.join(sorted(mirror.closed_sources(cfg))) or '—'}; полные тексты: {'да' if cfg['remote']['bodies'] else 'нет'}\n"
+              f"последняя удачная отправка: {last.get('ok_at') or 'не было'}" + (f"\nошибка: {last['error']}" if last.get("error") else ""))
+        return 0
+    if not url:
+        print("Адрес сервера не задан: brain remote setup https://…", file=sys.stderr)
+        return 1
+    if args.action in ("on", "off"):
+        remote.enable(args.action == "on")
+        print("Копия обновляется после каждой синхронизации" if args.action == "on" else "Копия больше не обновляется; на сервере она осталась")
+        return 0
+    try:
+        server = remote.Server(url)
+        if args.action == "logout":
+            print(f"Закрыт доступ программ: {server.post('/sync/logout', {})['closed']}. Войти заново можно с паролем")
+            return 0
+        from pathlib import Path
+        if args.demo:
+            from . import demo
+            folder = Path(cfg["db_path"]).expanduser().parent / "remote" / "demo"
+            cfg = dict(demo.settings(cfg, folder), remote=dict(cfg["remote"], exclude_sources=[], bodies=True))
+            if not Path(cfg["db_path"]).exists():
+                demo.build(cfg)
+        conn = db.connect(cfg["db_path"])
+        result = remote.push(conn, cfg, server, replace=args.replace)
+        if not args.demo:
+            remote.note(cfg, None, result)
+    except (RuntimeError, ValueError) as exc:
+        print(f"Не получилось: {exc}", file=sys.stderr)
+        return 1
+    print(f"На сервере записей {result['records']}, фактов {result['facts']}; отправлено {result['sent']}, удалено {result['removed']}")
+    return 0
+
+
 def cmd_mcp(args, cfg) -> int:
     from . import mcp_server
     mcp_server.main()
@@ -408,6 +461,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("mcp", help="запустить MCP-сервер (stdio)")
     s.set_defaults(func=cmd_mcp)
+
+    s = sub.add_parser("remote", help="копия на своём сервере для ChatGPT и Claude: setup <адрес>, push, on, off, status, logout")
+    s.add_argument("action", choices=("setup", "push", "on", "off", "status", "logout"))
+    s.add_argument("url", nargs="?", help="адрес сервера для setup")
+    s.add_argument("--demo", action="store_true", help="push: отправить демо-базу вместо настоящей")
+    s.add_argument("--replace", action="store_true", help="push: заменить лежащую там копию другой базы")
+    s.set_defaults(func=cmd_remote)
 
     s = sub.add_parser("model", help="модель пересказа: настройки и список моделей (JSON)")
     s.add_argument("action", choices=("show", "models", "save"))

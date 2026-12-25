@@ -39,6 +39,8 @@ def render_record(row: sqlite3.Row, offset: int = 0, max_chars: int = 20000) -> 
         if row["atoms"]:
             parts.append("\nАтомы:\n" + row["atoms"])
     body = row["body"]
+    if not body:  # копия на сервере: карточка есть, а текст остался на Mac
+        return "\n".join(parts + ["\nПолного текста здесь нет: он хранится только на Mac."])
     end = min(len(body), offset + max_chars)
     parts.append(f"\nТекст (символы {offset}–{end} из {len(body)}):\n" + body[offset:end])
     if end < len(body):

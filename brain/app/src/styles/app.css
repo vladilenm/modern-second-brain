@@ -532,3 +532,18 @@ body.graph-on { overflow: hidden; }
   .gfoot .glegend { display: none; }
   .gpop { left: auto; right: 0; }
 }
+
+/* «Разобрать старое» */
+.att-note { margin: 0 0 10px; font-size: 13.5px; color: var(--ink-muted); }
+.att-note a, .ptools .hint a { color: var(--accent-text); }
+.rv-group .card-head { flex-wrap: wrap; gap: 8px 16px; }
+.rv-group h3 a, .rv-row p a { color: inherit; text-decoration: none; }
+.rv-group h3 a:hover, .rv-row p a:hover { text-decoration: underline; }
+.rv-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: start; padding: 11px 0; border-top: 1px solid var(--hair); }
+.rv-row p { font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.rv-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rv-all { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 14px; padding: 12px 18px; border-radius: var(--r-l); font-size: 14px; color: var(--ink-muted); }
+.rv-last { position: sticky; top: 12px; z-index: 5; margin: 24px 0 0; color: var(--ink); }
+@media (max-width: 720px) {
+  .rv-row { grid-template-columns: minmax(0, 1fr); }
+}

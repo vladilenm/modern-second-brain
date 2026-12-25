@@ -89,10 +89,24 @@ export function TopicPage({ name, sources, notify, openRecord }: {
     }
   };
 
+  const mergeInto = async (to: string) => {
+    const from = page.name;
+    try {
+      const { merge, name: into } = await api.mergeTopic(from, to);
+      go(topicHref(into ?? to));
+      notify({ text: `«${from}» влита в «${into ?? to}»`, action: merge === undefined ? undefined : { label: "Вернуть", run: () => {
+        api.reviewUnmerge([merge]).then(() => go(topicHref(from))).catch((e) => notify({ text: `Не получилось вернуть: ${message(e)}` }));
+      } } });
+    } catch (e) {
+      notify({ text: `Не получилось: ${message(e)}` });
+    }
+  };
+
   const actions: FactActions = {
     openRecord,
     onDone: (f) => run(() => api.setStatus(f.id, "done"), "Задача закрыта", () => api.setStatus(f.id, "active")),
     onNoise: (f) => run(() => api.setStatus(f.id, "dropped"), `Факт №${f.id} убран как шум`, () => api.setStatus(f.id, "active")),
+    onOutdated: (f) => run(() => api.setStatus(f.id, "outdated"), `Факт №${f.id} ушёл в устаревшее`, () => api.setStatus(f.id, "active")),
     onWrong: (f) => setModal({ kind: "wrong", fact: f }),
     onMove: (f) => setModal({ kind: "move", fact: f }),
   };
@@ -105,7 +119,8 @@ export function TopicPage({ name, sources, notify, openRecord }: {
     "sep",
     { label: "Слить с другой темой…", run: () => setModal({ kind: "merge" }), danger: true },
   ];
-  const open = [...(page.facts.task ?? []), ...(page.facts.agreement ?? [])];
+  // «В работе» — только живое: залежавшееся ждёт в «Разборе старого».
+  const open = [...(page.facts.task ?? []), ...(page.facts.agreement ?? [])].filter((f) => !f.stale);
   const over = open.filter((f) => f.overdue_days).length;
   const decisions = page.facts.decision?.length ?? 0;
   const active = Object.values(page.facts).reduce((sum, list) => sum + list.length, 0);
@@ -171,6 +186,10 @@ export function TopicPage({ name, sources, notify, openRecord }: {
                       {f.part && <span className="part">{f.part}</span>}
                       <span className={`pill ${f.status === "done" ? "ok" : ""}`.trim()}>{STATUS_WORD[f.status] ?? f.status}</span>
                       <span>№{f.id} · {dm(f.closed_at ?? f.valid_from)}</span>
+                      {["done", "cancelled", "outdated"].includes(f.status) && (
+                        <button className="more inline" type="button" data-reopen={f.id}
+                          onClick={() => void run(() => api.setStatus(f.id, "active"), "Факт снова актуален")}>вернуть</button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -214,8 +233,8 @@ export function TopicPage({ name, sources, notify, openRecord }: {
       )}
       {modal?.kind === "merge" && (
         <TopicPicker title="Слить с другой темой" ok="Слить" danger exclude={[page.name]} onClose={close}
-          text={`Все ${words(active, FACTS)} «${page.name}» переедут в выбранную тему, имя «${page.name}» станет её синонимом. Отменить слияние нельзя.`}
-          onPick={(to) => { close(); void run(() => api.mergeTopic(page.name, to), `«${page.name}» влита в «${to}»`, undefined, to); }} />
+          text={`Все ${words(active, FACTS)} «${page.name}» переедут в выбранную тему, имя «${page.name}» станет её синонимом.`}
+          onPick={(to) => { close(); void mergeInto(to); }} />
       )}
       {modal?.kind === "move" && (
         <TopicPicker title="Перенести факт" ok="Перенести" exclude={[modal.fact.topic]} onClose={close}

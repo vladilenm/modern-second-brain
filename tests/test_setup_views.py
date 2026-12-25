@@ -97,12 +97,27 @@ class SetupViewsTests(unittest.TestCase):
         self.assertIn("bin/brain mcp", state["mcp"]["claude_code"])
         self.assertEqual(json.loads(state["mcp"]["claude_desktop"])["mcpServers"]["brain"]["args"], ["mcp"])
         self.assertEqual(state["autostart"], {"on": False, "status": "автозапуск выключен"})
-        self.assertEqual(state["knowledge"], {"enabled": False, "owner": ""})
+        self.assertEqual(state["knowledge"], {"enabled": True, "owner": ""})  # на первом запуске предложен
         self.assertFalse(self.path.exists())             # чтение ничего не создаёт
 
     def test_existing_config_without_setup_key_needs_nothing(self):
         self.path.write_text(json.dumps({"llm": {"model": "m"}}))
         self.assertFalse(setup_views.state()["needed"])
+
+    def test_knowledge_is_on_after_first_setup_unless_refused(self):
+        go = lambda: setup_views.finish({"sources": {}, "autostart": False}, start_sync=lambda cfg: "ок")  # noqa: E731
+        go()
+        self.assertTrue(self.stored()["knowledge"]["enabled"])
+        self.path.write_text("{}")                       # настроено до выхода из беты: само не включается
+        self.assertFalse(setup_views.state()["knowledge"]["enabled"])
+        self.path.write_text(json.dumps({"setup": {"done": True}}))
+        go()
+        self.assertNotIn("knowledge", self.stored())
+        self.path.unlink()
+        setup_views.save_knowledge({"enabled": False, "owner": ""})
+        self.assertFalse(setup_views.state()["knowledge"]["enabled"])
+        go()
+        self.assertFalse(self.stored()["knowledge"]["enabled"])
 
     def test_malformed_config_does_not_raise_in_needed(self):
         for text in ("{не json", "[1, 2]", json.dumps({"setup": "oops"}), json.dumps({"setup": None})):

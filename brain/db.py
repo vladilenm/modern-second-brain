@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS topic_aliases (
     alias TEXT PRIMARY KEY,
     topic_id INTEGER NOT NULL
 );
--- Факт не удаляется, только меняет статус: active, replaced, done, cancelled, wrong.
+-- Факт не удаляется, только меняет статус: active, replaced, done, cancelled, outdated, wrong, dropped.
+-- checked_at — человек в «Разборе старого» сказал «оставить»: отсчёт «без движения» идёт от этой даты.
 CREATE TABLE IF NOT EXISTS facts (
     id INTEGER PRIMARY KEY,
     topic_id INTEGER NOT NULL,
@@ -111,7 +112,8 @@ CREATE TABLE IF NOT EXISTS facts (
     client TEXT,
     conflict_note TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    checked_at TEXT
 );
 CREATE INDEX IF NOT EXISTS facts_topic ON facts (topic_id, status);
 CREATE TABLE IF NOT EXISTS fact_sources (
@@ -143,6 +145,19 @@ CREATE TABLE IF NOT EXISTS topic_folders (
     topic_id INTEGER,
     updated_at TEXT NOT NULL
 );
+-- Слияния тем (facts.merge_topics): что переехало, чтобы слияние можно было отменить.
+CREATE TABLE IF NOT EXISTS topic_merges (
+    id INTEGER PRIMARY KEY,
+    moved TEXT NOT NULL,          -- JSON: тема, синонимы, номера фактов, части, папки
+    merged_at TEXT NOT NULL,
+    undone_at TEXT
+);
+-- Предложения слить, от которых человек отказался (brain/review.py).
+CREATE TABLE IF NOT EXISTS topic_merge_skips (
+    topic_id INTEGER NOT NULL,
+    into_id INTEGER NOT NULL,
+    PRIMARY KEY (topic_id, into_id)
+);
 -- В поиске только актуальные факты.
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5 (text, topic, tokenize = 'trigram');
 """
@@ -168,7 +183,8 @@ def migrate(conn: sqlite3.Connection) -> None:
     if "kind" not in columns:
         conn.execute("ALTER TABLE records ADD COLUMN kind TEXT NOT NULL DEFAULT 'dialog'")
         conn.commit()
-    for table, column in (("topics", "parent_id INTEGER"), ("fact_candidates", "topic_parent TEXT")):
+    for table, column in (("topics", "parent_id INTEGER"), ("fact_candidates", "topic_parent TEXT"),
+                          ("facts", "checked_at TEXT")):
         if column.split()[0] not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
             conn.commit()

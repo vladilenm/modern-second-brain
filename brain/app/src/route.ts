@@ -1,5 +1,6 @@
 // Адрес страницы — в хеше: пусто или #?q=… — «Сегодня», #projects — список тем, #topic/<имя> — тема,
 // #base?type=…&topic=… — «База» с фильтрами ленты, #graph?mode=all&node=t:<тема>&days=31&off=notion — «Граф».
+// #review — «Разобрать старое».
 // #setup — «Настройка» (первый запуск и «Настройки» потом).
 // ?record=<id> открывает карточку записи поверх любой страницы.
 export type BaseFilters = { q: string; topic: string; days: number; type: string; source: string; status: string };
@@ -9,7 +10,7 @@ export type GraphState = { mode: "map" | "all"; node: string; days: number; off:
 export const GRAPH_DAYS = [365, 91, 31];
 export type Page =
   | { page: "home"; q: string } | { page: "projects" } | { page: "topic"; name: string }
-  | { page: "base"; filters: BaseFilters } | { page: "graph"; graph: GraphState } | { page: "setup" };
+  | { page: "base"; filters: BaseFilters } | { page: "graph"; graph: GraphState } | { page: "setup" } | { page: "review" };
 export type Route = Page & { record: number | null };
 
 export function parseHash(hash: string): Route {
@@ -22,6 +23,7 @@ export function parseHash(hash: string): Route {
   const record = /^\d+$/.test(params.get("record") ?? "") ? Number(params.get("record")) : null;
   if (path === "projects") return { page: "projects", record };
   if (path === "setup") return { page: "setup", record };
+  if (path === "review") return { page: "review", record };
   if (path === "base") {
     const get = (k: string) => params.get(k) ?? "";
     const days = Number(get("days"));
@@ -56,7 +58,7 @@ export function toHash(page: Page, record: number | null = null): string {
     if (g.off.length) params.set("off", g.off.join(","));
   }
   if (record !== null) params.set("record", String(record));
-  const path = page.page === "projects" || page.page === "setup" ? page.page : page.page === "topic" ? `topic/${encodeURIComponent(page.name)}`
+  const path = page.page === "projects" || page.page === "setup" || page.page === "review" ? page.page : page.page === "topic" ? `topic/${encodeURIComponent(page.name)}`
     : page.page === "base" ? "base" : page.page === "graph" ? "graph" : "";
   const query = params.toString();
   return `#${path}${query ? `?${query}` : ""}`;
@@ -68,7 +70,7 @@ export function pageOf(route: Route): Page {
   if (route.page === "topic") return { page: "topic", name: route.name };
   if (route.page === "base") return { page: "base", filters: route.filters };
   if (route.page === "graph") return { page: "graph", graph: route.graph };
-  if (route.page === "setup") return { page: "setup" };
+  if (route.page === "setup" || route.page === "review") return { page: route.page };
   return { page: "projects" };
 }
 

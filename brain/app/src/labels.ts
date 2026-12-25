@@ -11,7 +11,7 @@ export const FACT_TYPES: { type: string; title: string; color: string }[] = [
   { type: "priority", title: "Приоритеты", color: "--s6" }, { type: "idea", title: "Идеи", color: "--s5" },
 ];
 export const STATUS_WORD: Record<string, string> = {
-  done: "выполнено", cancelled: "отменено", replaced: "заменён", wrong: "ошибка",
+  done: "выполнено", cancelled: "отменено", outdated: "устарело", replaced: "заменён", wrong: "ошибка",
 };
 export const FACTS: Forms = ["факт", "факта", "фактов"];
 export const PARTS: Forms = ["часть", "части", "частей"];

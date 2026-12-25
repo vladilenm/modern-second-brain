@@ -1,22 +1,24 @@
 """Ядро знаний: темы и факты с жизненным циклом.
 
 Факт — одно утверждение по одной теме. Он никогда не удаляется, только меняет статус:
-active → replaced (заменён более новым), done (выполнен), cancelled (отменён), wrong (ошибка).
+active → replaced (заменён более новым), done (выполнен), cancelled (отменён),
+outdated (больше не важен), wrong (ошибка).
 Спека: docs/superpowers/specs/2026-11-28-knowledge-core-design.md.
 """
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 from .search import query_terms
 from .timeutil import now_iso
 
 TYPES = ("state", "decision", "task", "agreement", "priority", "idea")
 KINDS = ("project", "person", "area", "self")
-STATUSES = ("active", "replaced", "done", "cancelled", "wrong", "dropped")
+STATUSES = ("active", "replaced", "done", "cancelled", "outdated", "wrong", "dropped")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -307,14 +309,35 @@ def set_conflict(conn: sqlite3.Connection, fact_id: int, note: str, now: Optiona
     conn.execute("UPDATE facts SET conflict_note = ?, updated_at = ? WHERE id = ?", (note, now or now_iso(), fact_id))
 
 
-def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
-    """Факты темы source переезжают в target, её имя и синонимы становятся синонимами target."""
+def _names_topic(text: str, name: str) -> bool:
+    """Понятно ли из текста факта, о какой теме речь: в нём есть её имя целиком."""
+    return normalize(name) in normalize(text)
+
+
+def merge(conn: sqlite3.Connection, source: str, target: str, now: Optional[str] = None) -> Tuple[str, int]:
+    """Факты темы source переезжают в target, её имя и синонимы становятся синонимами target.
+    Часть вливается в тему выше — к тексту факта добавляется имя части: «Сценарий ещё не утверждён»
+    в общей теме без него непонятен. Возвращает сообщение и номер слияния для undo_merge."""
     src, dst = find_topic(conn, source), find_topic(conn, target)
     if src is None or dst is None:
         raise ValueError(f"тема не найдена: {source if src is None else target}")
     if src["id"] == dst["id"]:
         raise ValueError("это одна и та же тема")
-    moved = conn.execute("UPDATE facts SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"])).rowcount
+    rows = conn.execute("SELECT id, text FROM facts WHERE topic_id = ?", (src["id"],)).fetchall()
+    named = [r["id"] for r in rows if not _names_topic(r["text"], src["name"])] \
+        if src["id"] in subtree_ids(conn, dst["id"]) else []
+    moved = {
+        "topic": dict(src), "into": dst["id"], "into_parent": dst["parent_id"], "named": named,
+        "facts": [r["id"] for r in rows],
+        "aliases": [r[0] for r in conn.execute("SELECT alias FROM topic_aliases WHERE topic_id = ?", (src["id"],))],
+        "parts": [r[0] for r in conn.execute("SELECT id FROM topics WHERE parent_id = ? AND id != ?",
+                                             (src["id"], dst["id"]))],
+        "folders": [r[0] for r in conn.execute("SELECT project_key FROM topic_folders WHERE topic_id = ?", (src["id"],))],
+    }
+    cur = conn.execute("INSERT INTO topic_merges (moved, merged_at) VALUES (?, ?)",
+                       (json.dumps(moved, ensure_ascii=False), now or now_iso()))
+    conn.executemany("UPDATE facts SET text = ? || text WHERE id = ?", [(f"{src['name']}: ", i) for i in named])
+    conn.execute("UPDATE facts SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
     conn.execute("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
     # Части source становятся частями target; если target сам был частью source — встаёт на её место.
     if dst["parent_id"] == src["id"]:
@@ -326,7 +349,54 @@ def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
     for (fact_id,) in conn.execute("SELECT id FROM facts WHERE topic_id = ?", (dst["id"],)).fetchall():
         reindex_fact(conn, fact_id)
     conn.commit()
-    return f"«{src['name']}» влита в «{dst['name']}»: фактов перенесено {moved}, имя стало синонимом"
+    return f"«{src['name']}» влита в «{dst['name']}»: фактов перенесено {len(rows)}, имя стало синонимом", cur.lastrowid
+
+
+def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
+    return merge(conn, source, target)[0]
+
+
+def undo_merge(conn: sqlite3.Connection, merge_id, now: Optional[str] = None) -> str:
+    """Отменяет слияние: тема возвращается с тем, что с тех пор осталось на месте. Перенесённое
+    или переименованное позже не трогаем."""
+    row = conn.execute("SELECT * FROM topic_merges WHERE id = ? AND undone_at IS NULL", (merge_id,)).fetchone()
+    if row is None:
+        raise ValueError("это слияние уже отменено или его не было")
+    moved = json.loads(row["moved"])
+    old, into = moved["topic"], get_topic(conn, moved["into"])
+    if into is None:
+        raise ValueError(f"тему, в которую влили «{old['name']}», с тех пор тоже слили — сначала верни её")
+    holder = find_topic(conn, old["name"])
+    if holder is not None and holder["id"] != into["id"]:
+        raise ValueError(f"имя «{old['name']}» уже у темы «{holder['name']}»")
+    # Номер удалённой темы SQLite мог отдать новой: тогда тема возвращается под новым номером.
+    free = get_topic(conn, old["id"]) is None
+    tid = conn.execute("INSERT INTO topics (id, name, kind, created_at) VALUES (?, ?, ?, ?)",
+                       (old["id"] if free else None, old["name"], old["kind"], old["created_at"])).lastrowid
+    for sql, items in (
+            ("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ? AND alias = ?", moved["aliases"]),
+            ("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id = ?", moved["parts"]),
+            ("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ? AND project_key = ?", moved["folders"])):
+        conn.executemany(sql, [(tid, into["id"], x) for x in items])
+    add_alias(conn, tid, old["name"])
+    prefix = f"{old['name']}: "
+    named = set(moved["named"])
+    for fact_id in moved["facts"]:
+        f = get_fact(conn, fact_id)
+        if f is None or f["topic_id"] != into["id"]:
+            continue
+        text = f["text"][len(prefix):] if fact_id in named and f["text"].startswith(prefix) else f["text"]
+        conn.execute("UPDATE facts SET topic_id = ?, text = ? WHERE id = ?", (tid, text, fact_id))
+        reindex_fact(conn, fact_id)
+    if moved["into_parent"] == old["id"] and into["parent_id"] == old["parent_id"]:
+        conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (tid, into["id"]))
+    parent = old["parent_id"]
+    # Дерево могли перестроить: родителя, которого нет или который сам теперь под этой темой, не ставим.
+    if parent is not None and get_topic(conn, parent) is not None and parent not in subtree_ids(conn, tid):
+        conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (parent, tid))
+    conn.execute("UPDATE topic_merges SET undone_at = ? WHERE id = ?", (now or now_iso(), merge_id))
+    conn.commit()
+    return f"«{old['name']}» снова отдельная тема"
 
 
 def clean_candidates(raw) -> List[dict]:
@@ -400,7 +470,7 @@ def search_facts(conn: sqlite3.Connection, query: str, limit: int = 5) -> List[s
            ORDER BY bm25(facts_fts), f.valid_from DESC LIMIT ?""", (match, limit)).fetchall()
 
 
-STATUS_DONE_WORDS = {"done": "выполнено", "cancelled": "отменено", "wrong": "помечено как ошибка",
+STATUS_DONE_WORDS = {"done": "выполнено", "cancelled": "отменено", "outdated": "устарело", "wrong": "помечено как ошибка",
                      "dropped": "убрано как шум"}
 
 
@@ -475,7 +545,7 @@ def set_status(conn: sqlite3.Connection, fact_id, status: str, now: Optional[str
     return " ".join(notes)
 
 
-REOPENABLE = ("done", "cancelled", "dropped")
+REOPENABLE = ("done", "cancelled", "outdated", "dropped")
 
 
 def reopen(conn: sqlite3.Connection, fact_id, now: Optional[str] = None) -> str:

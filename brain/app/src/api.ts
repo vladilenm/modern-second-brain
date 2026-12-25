@@ -75,7 +75,15 @@ export type TopicPage = {
   from_facts: number; last: string;
 };
 export type FreeFolder = { key: string; name: string; records: number; manual: boolean };
-export type Edit = { ok: boolean; message: string; name: string | null };
+export type Edit = { ok: boolean; message: string; name: string | null; merge?: number };
+
+// «Разбор старого» (brain/review.py).
+export type ReviewAction = "done" | "outdated" | "keep";
+export type ReviewGroup = { topic: string; parent: string | null; facts: (Fact & { silent_days: number })[] };
+export type ReviewMerges = { into: string; items: { topic: string; reason: "same" | "small"; facts: number; last: string }[] };
+export type Review = {
+  stale_days: number; facts_total: number; merges_total: number; groups: ReviewGroup[]; merges: ReviewMerges[];
+};
 
 // Раздел «База» (brain/base_views.py).
 export type FeedItem = {
@@ -176,7 +184,7 @@ export const api = {
   },
   record: (id: number) => request<RecordCard>(`/api/records/${id}`),
   recordBody: (id: number) => request<{ body: string }>(`/api/records/${id}/body`),
-  setStatus: (id: number, status: "done" | "active" | "wrong" | "dropped") =>
+  setStatus: (id: number, status: "done" | "active" | "outdated" | "wrong" | "dropped") =>
     post<{ ok: boolean; message: string }>(`/api/facts/${id}/status`, { status }),
   topics: () => request<TopicList>("/api/topics"),
   topic: (name: string) => request<TopicPage>(topicPath(name)),
@@ -185,6 +193,11 @@ export const api = {
   setKind: (name: string, kind: string) => post<Edit>(topicPath(name, "kind"), { kind }),
   mergeTopic: (name: string, into: string) => post<Edit>(topicPath(name, "merge"), { into }),
   moveFact: (id: number, topic: string) => post<Edit>(`/api/facts/${id}/move`, { topic }),
+  review: () => request<Review>("/api/review"),
+  reviewFacts: (ids: number[], action: ReviewAction | "undo") => post<{ changed: number[] }>("/api/review/facts", { ids, action }),
+  reviewMerge: (topics: string[], into: string) => post<{ merges: number[]; into: string }>("/api/review/merge", { topics, into }),
+  reviewUnmerge: (ids: number[]) => post<{ ok: boolean }>("/api/review/unmerge", { ids }),
+  reviewSkip: (topics: string[], into: string) => post<{ ok: boolean }>("/api/review/skip", { topics, into }),
   folders: () => request<{ items: FreeFolder[] }>("/api/folders"),
   linkFolder: (key: string, topic: string | null) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { topic }),
   resetFolder: (key: string) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { reset: true }),

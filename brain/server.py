@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import base_views, check, config, dashboard, db, folders, graph_views, setup_views, topic_views, update, views
+from . import base_views, check, config, dashboard, db, folders, graph_views, review, setup_views, topic_views, \
+    update, views
 
 DIST = Path(__file__).resolve().parent / "app" / "dist"
 DEFAULT_PORT = 8787
@@ -198,6 +199,8 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "message": views.set_status(conn, int(m.group(1)), self.read_json().get("status"))}
             if method == "GET" and path == "/api/graph":
                 return graph_views.graph(conn, self.app.cfg, self.app.similar)
+            if path == "/api/review" or path.startswith("/api/review/"):
+                return self.api_review(conn, method, path)
             if path.startswith(("/api/feed", "/api/sources", "/api/sync")):
                 return self.api_base(conn, method, path, query)
             return self.api_topics(conn, method, path)
@@ -256,6 +259,18 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and m:
             return dict(topic_views.folder(conn, unquote(m.group(1)), self.read_json()), ok=True)
         raise ApiError(404, "Нет такого адреса")
+
+    # «Разбор старого»: залежавшиеся задачи и темы на слияние.
+    def api_review(self, conn: sqlite3.Connection, method: str, path: str) -> dict:
+        if method == "GET" and path == "/api/review":
+            return review.state(conn, self.app.cfg)
+        actions = {"/api/review/facts": lambda b: review.apply(conn, b.get("ids"), b.get("action")),
+                   "/api/review/merge": lambda b: review.merge(conn, b.get("topics"), b.get("into")),
+                   "/api/review/unmerge": lambda b: review.unmerge(conn, b.get("ids")),
+                   "/api/review/skip": lambda b: review.skip(conn, b.get("topics"), b.get("into"))}
+        if method != "POST" or path not in actions:
+            raise ApiError(404, "Нет такого адреса")
+        return actions[path](self.read_json())
 
     # Раздел «База»: лента записей, источники, запуск синхронизации.
     def api_base(self, conn: sqlite3.Connection, method: str, path: str, query: dict) -> dict:

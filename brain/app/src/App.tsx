@@ -8,6 +8,7 @@ import { HomePage } from "./pages/HomePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { TopicPage } from "./pages/TopicPage";
 import { BasePage } from "./pages/BasePage";
+import { ReviewPage } from "./pages/ReviewPage";
 import { SetupPage } from "./pages/SetupPage";
 import { go, pageOf, parseHash, toHash, type Route } from "./route";
 
@@ -68,6 +69,7 @@ export function App() {
           <HomePage sync={sync} query={route.q} how={how} onHow={setHow} notify={setToast} openRecord={openRecord} />
         )}
         {route.page === "projects" && <ProjectsPage />}
+        {route.page === "review" && <ReviewPage notify={setToast} />}
         {route.page === "setup" && <SetupPage notify={setToast} onStep={setSetupStep} onDone={setupDone} />}
         {route.page === "base" && <BasePage filters={route.filters} notify={setToast} openRecord={openRecord} />}
         {route.page === "graph" && (

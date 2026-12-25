@@ -15,7 +15,8 @@ from .timeutil import age_days
 TYPE_TITLES = {"state": "Состояние", "decision": "Решения", "task": "Задачи", "agreement": "Договорённости",
                "priority": "Приоритеты", "idea": "Идеи"}
 KIND_WORDS = {"project": "проект", "person": "человек или компания", "area": "область", "self": "я"}
-STATUS_WORDS = {"replaced": "заменён", "done": "выполнено", "cancelled": "отменено", "wrong": "ошибка"}
+STATUS_WORDS = {"replaced": "заменён", "done": "выполнено", "cancelled": "отменено", "outdated": "устарело",
+                "wrong": "ошибка"}
 OPEN_TYPES = ("task", "agreement")
 STALE_TYPES = ("task", "agreement", "priority")
 CHANGES_DAYS = 7
@@ -76,7 +77,7 @@ def fact_line(conn: sqlite3.Connection, f, now: Optional[datetime] = None, with_
 def is_stale(f, now: Optional[datetime], stale_days: int) -> bool:
     """Давно без упоминаний. Просроченное сюда не попадает: оно всегда на виду."""
     return (f["type"] in STALE_TYPES and not overdue_days(f, now)
-            and age_days(f["last_mentioned_at"], _now(now)) > stale_days)
+            and age_days(max(f["last_mentioned_at"], f["checked_at"] or ""), _now(now)) > stale_days)
 
 
 def open_sorted(rows) -> list:

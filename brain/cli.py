@@ -350,7 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ids", help="backfill: номера записей через запятую")
     s.set_defaults(func=cmd_knowledge)
 
-    s = sub.add_parser("fact", help="move <№> <тема> — перенести факт; status <№> <done|cancelled|wrong|dropped> — "
+    s = sub.add_parser("fact", help="move <№> <тема> — перенести факт; status <№> <done|cancelled|outdated|wrong|dropped> — "
                                      "сменить статус; drop <№> [<№> …] — убрать как шум")
     s.add_argument("action", choices=("move", "status", "drop"))
     s.add_argument("args", nargs="+")

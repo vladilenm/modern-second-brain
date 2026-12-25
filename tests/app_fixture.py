@@ -90,6 +90,11 @@ facts.add_fact(conn, club["id"], "task", "Выложить пост", iso(8), "m
 facts.add_fact(conn, club["id"], "task", "Проверить шрифт", iso(2), "model")
 facts.add_fact(conn, club["id"], "priority", "Запуск модуля", iso(1), "model")
 facts.add_fact(conn, club["id"], "decision", "Пишем без ё", iso(1), "model")
+# «Разбор старого»: залежавшиеся задачи в двух темах, мелкая часть и две темы об одном.
+facts.add_fact(conn, club["id"], "task", "Прослушать звук ролика", iso(40), "model")
+promo = facts.get_or_create_topic(conn, "Осенняя акция", "project", now=iso(60), parent="Клуб")
+facts.add_fact(conn, promo["id"], "task", "Собрать отзывы", iso(30), "model")
+facts.add_fact(conn, promo["id"], "task", "Сверстать письмо", iso(29), "model")
 conn.commit()
 conn.close()
 

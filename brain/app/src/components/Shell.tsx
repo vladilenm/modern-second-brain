@@ -57,7 +57,7 @@ export function Shell({ sync, page, onSync, setupStep, children }: {
     const text = q.trim();
     if (text) go(`#?q=${encodeURIComponent(text)}`);
   };
-  const current = page === "topic" ? "projects" : page;
+  const current = page === "topic" ? "projects" : page === "review" ? "home" : page;
   const errors = sync?.errors.length ?? 0;
   const behind = sync?.update?.behind ?? 0;
 

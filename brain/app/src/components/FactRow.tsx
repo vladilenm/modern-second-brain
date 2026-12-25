@@ -5,7 +5,7 @@ import { Menu } from "./Menu";
 
 export type FactActions = {
   onDone: (fact: TopicFact) => void; onMove: (fact: TopicFact) => void;
-  onWrong: (fact: TopicFact) => void; onNoise: (fact: TopicFact) => void; openRecord: (id: number) => void;
+  onOutdated: (fact: TopicFact) => void; onWrong: (fact: TopicFact) => void; onNoise: (fact: TopicFact) => void; openRecord: (id: number) => void;
 };
 
 function Due({ fact }: { fact: TopicFact }) {
@@ -38,6 +38,7 @@ export function FactRow({ fact, done, actions }: { fact: TopicFact; done: boolea
       ) : <span />}
       <Menu label="⋯" title="Действия с фактом" className="dots" items={[
         { label: "Перенести в другую тему…", run: () => actions.onMove(fact) },
+        { label: "Устарело", run: () => actions.onOutdated(fact) },
         { label: "Это ошибка…", run: () => actions.onWrong(fact) },
         { label: "Это шум — убрать", run: () => actions.onNoise(fact) },
       ]} />

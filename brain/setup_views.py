@@ -176,6 +176,8 @@ def state() -> dict:
     first_run = needed(raw)
     found = _detect_all(cfg)
     knowledge = cfg.get("knowledge", {})
+    # На первом запуске слой знаний предложен включённым, пока человек не решил иначе.
+    know_on = knowledge.get("enabled") or (first_run and "enabled" not in raw.get("knowledge", {}))
     return {
         "needed": first_run,
         "done": raw.get("setup", {}).get("done") is True,
@@ -183,7 +185,7 @@ def state() -> dict:
         "sources": [source_state(name, cfg, raw, found[name], first_run) for name in connectors.ALL],
         "mcp": mcp_state(cfg),
         "autostart": autostart_state(),
-        "knowledge": {"enabled": bool(knowledge.get("enabled")), "owner": str(knowledge.get("owner") or "")},
+        "knowledge": {"enabled": bool(know_on), "owner": str(knowledge.get("owner") or "")},
     }
 
 
@@ -286,7 +288,7 @@ def set_autostart(payload: dict) -> dict:
 
 
 def save_knowledge(payload: dict) -> dict:
-    """{enabled, owner}: слой знаний (бета) и имя владельца базы, как его пишут в записях."""
+    """{enabled, owner}: слой знаний и имя владельца базы, как его пишут в записях."""
     owner = payload.get("owner", "")
     if not isinstance(owner, str) or len(owner) > 100:
         raise ValueError("owner — строка до 100 знаков.")
@@ -322,6 +324,8 @@ def finish(payload: dict, start_sync: Optional[Callable] = None, spawn: Optional
     except RuntimeError as exc:
         problem = str(exc)  # остальное работает: синхронизацию запустим отдельным процессом
     raw = config.read_raw()
+    if raw.get("setup", {}).get("done") is not True:
+        raw.setdefault("knowledge", {}).setdefault("enabled", True)
     raw["setup"] = {"done": True}
     config.write_raw(raw)
     cfg = config.load()

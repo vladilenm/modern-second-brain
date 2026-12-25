@@ -142,7 +142,7 @@ export function SetupPage({ notify, onStep, onDone }: {
           <CheckResult check={autoCheck} />
         </SetupStep>
 
-        <SetupStep n={5} id="s-know" title={<>Слой знаний <span className="pill soft">бета</span></>} mark={marks[4]}
+        <SetupStep n={5} id="s-know" title="Слой знаний" mark={marks[4]}
           lead="Модель вытаскивает из записей факты — решения, задачи, договорённости — и сводит их по темам. Из них строятся «Проекты» и темы на графе, а нейронки узнают, что верно сейчас.">
           <label className="su-row su-switch">
             <Switch aria-label="Слой знаний" checked={state.knowledge.enabled}
@@ -157,8 +157,8 @@ export function SetupPage({ notify, onStep, onDone }: {
             <small>Факты о тебе пойдут в тему «я», а не в тему-человека.</small>
           </div>
           <div className="su-warn su-indent">
-            Бета: одна тема иногда дробится на несколько, а факты могут устаревать. Пересказ фактов расходует ключ модели
-            примерно вдвое больше.
+            Пересказ с фактами расходует ключ модели примерно вдвое больше. Задачи без движения и лишние темы база сама
+            соберёт на странице «Разобрать старое».
           </div>
         </SetupStep>
       </div>

@@ -69,7 +69,7 @@ export function ProjectsPage() {
           onValueChange={(v) => setKind(v as typeof kind)}
           items={FILTERS.map(([k, name]) => ({ value: k, label: <>{name}<span className="num">{count(k)}</span></> }))} />
         <input type="search" id="pq" placeholder="Найти тему" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Найти тему" />
-        <span className="hint">свежие сверху</span>
+        <span className="hint">свежие сверху · <a href="#review">слить лишние темы</a></span>
       </div>
       <div className="tlegend">
         {FACT_TYPES.map((t) => <span key={t.type}><i style={{ background: `var(${t.color})` }} />{t.title}</span>)}

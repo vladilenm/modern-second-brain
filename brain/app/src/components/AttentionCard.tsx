@@ -37,6 +37,9 @@ export function AttentionCard({ attention, tab, onTab, onDone }: {
           onValueChange={(v) => onTab(v as typeof tab)}
           items={tabs.map(([id, name]) => ({ value: id, label: <>{name}<span className="num">{attention[id].length}</span></> }))} />
       </div>
+      {tab === "stale" && (
+        <p className="att-note">Об этом давно не было ни слова. <a href="#review" id="toreview">Разобрать разом</a></p>
+      )}
       <div id="att-list">
         {shown.length === 0 && <p className="empty">{EMPTY[tab]}</p>}
         {shown.map((fact) => (

@@ -104,6 +104,7 @@ def topic_list(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = No
     links = folders.links(conn, index)
     by_facts, by_folders = _fact_records(conn), _folder_records(index, links)
     active = pages._facts(conn, "f.status = 'active'")
+    stale_days = int(cfg["knowledge"]["stale_days"])
     updated = dict(conn.execute("SELECT id, updated_at FROM records").fetchall())
     cards = []
     for t in tree:
@@ -111,7 +112,8 @@ def topic_list(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = No
             continue
         ids = set(_subtree(children, t["id"]))
         own = [f for f in active if f["topic_id"] in ids]
-        open_ = [f for f in own if f["type"] in pages.OPEN_TYPES]
+        # «В работе» — только живое: залежавшееся ждёт в «Разборе старого».
+        open_ = [f for f in own if f["type"] in pages.OPEN_TYPES and not pages.is_stale(f, now, stale_days)]
         recs = set().union(*(by_facts[i] | by_folders[i] for i in ids))
         last = max([f["valid_from"] for f in own] + [updated[r] for r in recs if r in updated])
         cards.append({"name": t["name"], "kind": t["kind"], "facts": len(own), "open": len(open_),
@@ -207,7 +209,8 @@ def set_kind(conn: sqlite3.Connection, name: str, kind) -> dict:
 
 def merge(conn: sqlite3.Connection, name: str, into) -> dict:
     target = _name(conn, str(into or ""))
-    return {"message": facts.merge_topics(conn, name, target), "name": target}
+    message, merge_id = facts.merge(conn, name, target)
+    return {"message": message, "name": target, "merge": merge_id}
 
 
 def move_fact(conn: sqlite3.Connection, fact_id, topic) -> dict:

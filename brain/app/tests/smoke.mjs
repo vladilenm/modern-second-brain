@@ -101,6 +101,32 @@ try {
   await page.locator(".rp").waitFor({ state: "detached" });
   await club().waitFor();
 
+  // «Разобрать старое»: пункт, вся тема разом и «Вернуть»; мелкая тема вливается в родителя и возвращается.
+  await page.goto(new URL(url).origin + "/#");
+  await page.locator("#attention [role=radio]", { hasText: "Без движения" }).click();
+  await page.locator("#toreview").click();
+  await page.locator("h1", { hasText: "Разобрать старое" }).waitFor();
+  const promo = page.locator('[data-topic="Осенняя акция"]');
+  assert.equal(await page.locator("#rv-facts .rv-row").count(), 3);
+  await page.locator('[data-topic="Клуб"] [data-act="keep"]').click();
+  await page.locator(".toast", { hasText: "1 пункт: осталось в работе" }).waitFor();
+  assert.equal(await page.locator('[data-topic="Клуб"]').count(), 0);
+  await promo.locator('.card-head [data-act="outdated"]').click();
+  await page.locator(".toast", { hasText: "2 пункта: ушло в устаревшее" }).waitFor();
+  await page.locator("#rv-facts .empty").waitFor();
+  await page.locator(".toast").waitFor({ state: "detached" });
+  await page.locator("#rv-last button").click(); // уведомление погасло, а вернуть всё ещё можно
+  await promo.waitFor();
+  assert.equal(await promo.locator(".rv-row").count(), 2);
+  await page.locator('[data-merge="Осенняя акция"] [data-act="merge"]').click();
+  await page.locator(".toast", { hasText: "«Осенняя акция» влита в «Клуб»" }).waitFor();
+  assert.match(await page.locator('[data-topic="Клуб"]').innerText(), /Осенняя акция: Собрать отзывы/);
+  await page.locator(".toast button").click();
+  await promo.waitFor();
+  assert.doesNotMatch(await promo.innerText(), /Осенняя акция: Собрать/);
+  await page.locator('[data-merge="Осенняя акция"] [data-act="skip"]').click();
+  await page.locator("#rv-topics .empty").waitFor();
+
   // «База»: тип знания и слово в адресе, карточка записи и «Назад», синхронизация (ответ сервера подменён).
   await page.locator(".lg-sidebar-menu-button", { hasText: "База" }).click();
   await page.locator("#feed .rcard").first().waitFor();

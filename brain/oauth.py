@@ -180,13 +180,12 @@ class Auth:
         self._uris(q.get("client_id", ""))
         self._check_resource(q)
         if q.get("grant_type") == "authorization_code":
-            with self.lock:
-                saved = self.codes.pop(sha(q.get("code") or ""), None)
             made = base64.urlsafe_b64encode(hashlib.sha256((q.get("code_verifier") or "").encode()).digest()).decode().rstrip("=")
-            if (saved is None or saved["expires"] < time.time() or saved["client_id"] != q["client_id"]
-                    or saved["uri"] != q.get("redirect_uri", saved["uri"]) or not hmac.compare_digest(made, saved["challenge"])):
-                raise OAuthError("invalid_grant", "код не подходит или устарел")
-            with self.lock, self._db() as conn:
+            with self.lock, self._db() as conn:  # проверка и выдача под одной блокировкой: logout не проскочит между ними
+                saved = self.codes.pop(sha(q.get("code") or ""), None)
+                if (saved is None or saved["expires"] < time.time() or saved["client_id"] != q["client_id"]
+                        or saved["uri"] != q.get("redirect_uri", saved["uri"]) or not hmac.compare_digest(made, saved["challenge"])):
+                    raise OAuthError("invalid_grant", "код не подходит или устарел")
                 return self._issue(conn, q["client_id"], saved["client"], secrets.token_hex(16))
         if q.get("grant_type") == "refresh_token":
             now, value = time.time(), sha(q.get("refresh_token") or "")

@@ -14,6 +14,7 @@
 	}
 	reverse_proxy brain:8080 {
 		header_up X-Forwarded-For {remote_host}
+		request_buffers 32KB
 		transport http {
 			keepalive off
 		}

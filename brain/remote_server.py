@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from . import __version__, config, connectors, mcp_server, mirror, oauth, projects
 
 MAX_FORM = 16 * 1024  # без входа больше не читаем
-BODY_SECONDS, REQUESTS_AT_ONCE = 30, 64
+BODY_SECONDS, FORM_SECONDS, REQUESTS_AT_ONCE = 30, 5, 64
 MAX_BODY, MAX_SYNC, MAX_UNPACKED = 256 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024
 VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
 FIELDS = ("response_type", "client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource")
@@ -44,7 +44,7 @@ class App:
         self.db_path = str(self.folder / "brain.db")
         self.sync_key = sync_key.lower()
         self.auth = oauth.Auth(self.folder, self.url, password)
-        mirror.open_copy(self.db_path).close()
+        mirror.prepare(self.db_path)
         self.cfg = self.load()
 
     def load(self) -> dict:
@@ -132,7 +132,7 @@ class App:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version, sys_version = "brain", ""
-    timeout = 20
+    timeout = 10
     app: App
 
     def log_message(self, *args) -> None:  # в адресах бывают коды входа — журнал не ведём
@@ -166,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             size = -1
         if not 0 <= size <= limit or self.headers.get("Transfer-Encoding"):
             raise oauth.OAuthError("invalid_request", "слишком большой запрос или нет длины", 413)
-        raw, until = b"", time.monotonic() + BODY_SECONDS  # срок на всё тело, а не на каждый кусочек
+        raw, until = b"", time.monotonic() + (FORM_SECONDS if limit == MAX_FORM else BODY_SECONDS)  # срок на всё тело, а не на каждый кусочек
         while len(raw) < size:
             self.connection.settimeout(max(0.01, until - time.monotonic()))
             part = self.rfile.read1(min(65536, size - len(raw)))
@@ -306,7 +306,7 @@ class Server(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(REQUESTS_AT_ONCE)
 
     def process_request(self, request, client_address) -> None:
-        if not self.slots.acquire(timeout=1):  # потоков не больше предела: лишнее соединение закрываем сразу
+        if not self.slots.acquire(blocking=False):  # потоков не больше предела: лишнее соединение закрываем сразу
             return self.shutdown_request(request)
         super().process_request(request, client_address)
 

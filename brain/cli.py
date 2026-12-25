@@ -247,9 +247,14 @@ def cmd_remote(args, cfg) -> int:
         return 0
     if args.action == "status":
         last = remote.last(cfg)
+        try:
+            closed = ", ".join(sorted(mirror.closed_sources(cfg))) or "—"
+        except ValueError as exc:
+            closed = f"ОШИБКА, отправка остановлена: {exc}"
         print(f"адрес: {url or 'не задан'}\nотправка после синхронизации: {'включена' if cfg['remote']['enabled'] else 'выключена'}\n"
-              f"не отправляются: {', '.join(sorted(mirror.closed_sources(cfg))) or '—'}; полные тексты: {'да' if cfg['remote']['bodies'] else 'нет'}\n"
-              f"последняя удачная отправка: {last.get('ok_at') or 'не было'}" + (f"\nошибка: {last['error']}" if last.get("error") else ""))
+              f"не отправляются: {closed}; полные тексты: {'да' if cfg['remote']['bodies'] else 'нет'}\n"
+              f"последняя удачная отправка: {last.get('ok_at') or 'не было'}"
+              + (f"; фактов осталось только на Mac: {last['last'].get('kept_here', 0)}" if last.get("last") else "") + (f"\nошибка: {last['error']}" if last.get("error") else ""))
         return 0
     if not url:
         print("Адрес сервера не задан: brain remote setup https://…", file=sys.stderr)
@@ -264,8 +269,7 @@ def cmd_remote(args, cfg) -> int:
             print(f"Закрыт доступ программ: {server.post('/sync/logout', {})['closed']}. Войти заново можно с паролем")
             return 0
         if args.action == "wipe":
-            server.post("/sync/wipe", {})
-            remote.enable(False)
+            remote.wipe(db.connect(cfg["db_path"]), cfg, server)
             print("Копия на сервере стёрта, доступ программ закрыт, отправка выключена. Главная база на месте")
             return 0
         from pathlib import Path

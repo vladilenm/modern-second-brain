@@ -22,7 +22,9 @@ from . import config, mirror, oauth, secret_store
 from .timeutil import now_iso
 
 SERVICE = "brain-remote"
-BATCH_CHARS = 3_000_000
+BATCH_CHARS = 1_000_000
+DELETE_AT_ONCE = 200  # удаление с затиранием медленное: пачка должна успеть за TIMEOUT и на слабом сервере
+TIMEOUT = 180
 MIN_PASSWORD = 12
 REFUSED = "номер факта или тема не подошли; причина — в журнале синхронизации на Mac"
 
@@ -92,7 +94,7 @@ class Server:
         req = urllib.request.Request(self.url + path, gzip.compress(json.dumps(body, ensure_ascii=False).encode("utf-8"), 6), {
             "Authorization": "Bearer " + self.key, "Content-Type": "application/json", "Content-Encoding": "gzip", "User-Agent": "brain"})
         try:
-            with self.open(req, timeout=60) as resp:
+            with self.open(req, timeout=TIMEOUT) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             try:
@@ -130,22 +132,36 @@ def fresh(cfg: dict) -> dict:
     return dict(cfg, remote=now["remote"], sources=now["sources"])
 
 
+def take(conn: sqlite3.Connection, state: dict, log: Callable[[str], None]) -> List[dict]:
+    """Применить записанное с телефона. Подробности остаются здесь: в них бывают тексты и темы, которых на сервере быть не должно."""
+    results = []
+    for op in state["inbox"]:
+        ok, text = mirror.apply_op(conn, op)
+        results.append({"id": op["id"], "ok": ok, "result": "применено" if ok else REFUSED})
+        log(("с телефона: " if ok else "с телефона, не принято: ") + text)
+    return results
+
+
+def wipe(conn: sqlite3.Connection, cfg: dict, server: "Server", log: Callable[[str], None] = print) -> None:
+    """Стереть копию. Сначала выключаем отправку, иначе следующая синхронизация залила бы всё обратно."""
+    enable(False)
+    with alone(cfg):  # идущая отправка закончится раньше, чем мы сотрём
+        take(conn, server.post("/sync/state", {"base": mirror.base_id(conn), "replace": True}), log)
+        server.post("/sync/wipe", {})
+
+
 def push(conn: sqlite3.Connection, cfg: dict, server: Server, replace: bool = False, log: Callable[[str], None] = print) -> dict:
     """Забрать записанное с телефона, применить, отправить разницу. Оборвалось посередине — следующий раз продолжит."""
     base = mirror.base_id(conn)
     state = server.post("/sync/state", {"base": base, "replace": replace})
-    results = []
-    for op in state["inbox"]:
-        ok, text = mirror.apply_op(conn, op)
-        # Подробности остаются здесь: в них бывают тексты и темы, которых на сервере быть не должно.
-        results.append({"id": op["id"], "ok": ok, "result": "применено" if ok else REFUSED})
-        log(("с телефона: " if ok else "с телефона, не принято: ") + text)
+    results = take(conn, state, log)
     rows, there = mirror.snapshot(conn, cfg), state["hashes"]
     head = {"base": base, "replace": replace}
     gone = {t: [k for k in keys if k not in rows.get(t, {})] for t, keys in there.items()}
     removed = sum(map(len, gone.values()))
-    if removed:  # сначала убрать закрытое: оборвётся дальше — лишнего там уже нет
-        server.post("/sync/apply", dict(head, delete=gone))
+    for table in reversed(list(gone)):  # сначала убрать закрытое: оборвётся дальше — лишнего там уже нет
+        for i in range(0, len(gone[table]), DELETE_AT_ONCE):
+            server.post("/sync/apply", dict(head, delete={table: gone[table][i:i + DELETE_AT_ONCE]}))
     batch: Dict[str, List[dict]] = {}
     size = sent = 0
     for table, items in rows.items():
@@ -162,7 +178,8 @@ def push(conn: sqlite3.Connection, cfg: dict, server: Server, replace: bool = Fa
     if results:  # после фактов: иначе при обрыве запись с телефона на время пропала бы из обзора
         server.post("/sync/settle", {"results": results})
     return {"sent": sent, "removed": removed, "applied": sum(r["ok"] for r in results), "refused": sum(not r["ok"] for r in results),
-            "records": len(rows["records"]), "facts": len(rows["facts"])}
+            "records": len(rows["records"]), "facts": len(rows["facts"]),
+            "kept_here": conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0] - len(rows["facts"])}
 
 
 def after_sync(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print) -> None:

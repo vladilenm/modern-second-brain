@@ -156,6 +156,38 @@ class CopyTests(Base):
         self.assertEqual(set(rows["topic_folders"]), {"open"})
         self.assertEqual(len(rows["facts"]), 1)
 
+    def test_topic_named_in_mail_goes_under_open_name(self):
+        chat, mail = self.record("codex", "a", "Чат"), self.record("gmail", "b", "Письмо")
+        t = facts.get_or_create_topic(self.conn, "Клиника Онкология ООО", "project")["id"]
+        for alias in ("клиника", "Ромашка"):
+            facts.add_alias(self.conn, t, alias)
+        self.candidate(mail, "Клиника Онкология ООО")
+        self.candidate(chat, "Ромашка")
+        self.fact("Ромашка", "Клиника Онкология ООО: приём перенесли", chat)
+        facts.remember(self.conn, "Записался на пятницу", "клиника", "state")
+        facts.remember(self.conn, "Тема дана человеком", "Моя тема", "state")
+        self.candidate(mail, "Моя тема")
+        rows = mirror.snapshot(self.conn, self.cfg)
+        self.assertEqual({x["name"] for x in rows["topics"].values()}, {"Ромашка", "Моя тема"})
+        self.assertNotIn("нкология", json.dumps(rows, ensure_ascii=False).lower())
+        self.assertEqual(len(rows["facts"]), 3)
+
+    def test_many_deletions_go_in_parts(self):
+        for i in range(12):
+            self.record("notion", str(i), f"Страница {i}")
+        self.push()
+        self.cfg["remote"]["exclude_sources"] = ["notion"]
+        with mock.patch.object(remote_client, "DELETE_AT_ONCE", 5), mock.patch.object(self.server, "post", side_effect=self.server.post) as post:
+            self.assertEqual(self.push()["removed"], 12)
+        self.assertEqual(sum("delete" in c.args[1] for c in post.call_args_list), 3)
+        self.assertEqual(self.copy().execute("SELECT COUNT(*) FROM records").fetchone()[0], 0)
+
+    def test_status_survives_wrong_setting(self):
+        self.cfg["remote"]["exclude_sources"] = ["опечатка"]
+        with mock.patch("builtins.print") as out:
+            self.assertEqual(cli.cmd_remote(cli.build_parser().parse_args(["remote", "status"]), self.cfg), 0)
+        self.assertIn("опечатка", out.call_args[0][0])
+
     def test_number_of_deleted_record_is_not_reused(self):
         gone = self.record("codex", "a", "Закрытый проект")
         self.fact("Проект", "Секрет закрытого проекта", gone)
@@ -200,8 +232,15 @@ class CopyTests(Base):
         if sqlite3.sqlite_version_info >= (3, 42):
             left = b"".join(p.read_bytes() for p in (self.tmp / "srv").glob("brain.db*"))
             self.assertNotIn("сокровенное".encode(), left)
-        self.server.post("/sync/wipe", {})
+        config.write_raw({"remote": {"enabled": True, "url": self.server.url}})
+        token = self.sign_in()[0]["access_token"]
+        self.tool(token, "remember", text="Записано перед стиранием", topic="Клуб", type="state")
+        remote_client.wipe(self.conn, self.cfg, self.server, lambda _: None)
+        self.assertFalse(config.load()["remote"]["enabled"])
+        self.assertIsNone(self.app.auth.client(token))
+        self.assertEqual(self.conn.execute("SELECT text FROM facts").fetchone()[0], "Записано перед стиранием")
         self.assertEqual(self.copy().execute("SELECT COUNT(*) FROM records").fetchone()[0], 0)
+        self.assertEqual(self.push()["records"], 1)  # копию можно завести заново
 
     def test_pushes_do_not_overlap_and_settings_are_reread(self):
         self.cfg["remote"].update(enabled=True, url=self.server.url)
@@ -443,7 +482,7 @@ class LoginTests(Base):
             self.assertIn(b"Connection: close", got)
 
     def test_slow_and_extra_connections(self):
-        with mock.patch.object(remote_server, "BODY_SECONDS", 0.3), socket.create_connection(("127.0.0.1", self.port), 5) as s:
+        with mock.patch.object(remote_server, "FORM_SECONDS", 0.3), socket.create_connection(("127.0.0.1", self.port), 5) as s:
             s.sendall(b"POST /token HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc")
             self.assertEqual(s.recv(100), b"")
         self.assertEqual(self.form("/token", x="y" * 17000)[0], 413)

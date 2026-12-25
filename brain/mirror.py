@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS inbox (
     client TEXT,
     created_at TEXT NOT NULL,
     ok INTEGER,                   -- NULL — Mac ещё не забрал
-    result TEXT
+    result TEXT,
+    settled_at TEXT
 );
 """
 
@@ -107,16 +108,33 @@ def snapshot(conn: sqlite3.Connection, cfg: dict) -> Dict[str, Dict[str, dict]]:
         for link in links:
             if link["record_id"] not in known:
                 hidden.add(link["fact_id"])
-        # Имя темы, которое встречалось только в закрытых записях, — тоже закрытые данные.
-        seen = {True: set(), False: set()}
-        for c in conn.execute("SELECT record_id, topic, topic_parent FROM fact_candidates"):
-            seen[c["record_id"] in known].update(facts.normalize(n) for n in (c["topic"], c["topic_parent"]) if n)
-        secret = seen[False] - seen[True]
+        # Имя, которое встречалось только в закрытых записях, — тоже закрытое. Тему тогда показываем под её
+        # открытым синонимом, а если такого нет — не показываем вовсе. Имя, данное человеком, открыто.
+        seen: Dict[bool, Dict[str, str]] = {True: {}, False: {}}
+        for c in conn.execute("SELECT record_id, topic, topic_parent FROM fact_candidates ORDER BY id"):
+            for name in (c["topic"], c["topic_parent"]):
+                if name:
+                    seen[c["record_id"] in known].setdefault(facts.normalize(name), name)
         topics = {t["id"]: t for t in read("topics")}
-        own = {r[0] for r in conn.execute("SELECT DISTINCT topic_id FROM facts WHERE author = 'human'")}
-        closed_topics = {i for i, t in topics.items() if facts.normalize(t["name"]) in secret and i not in own}
+        named = {facts.normalize(r[0]) for r in conn.execute("""SELECT t.name FROM topics t JOIN facts f ON f.topic_id = t.id
+                                                                WHERE f.author = 'human' AND f.created_at = t.created_at
+                                                                  AND f.id = (SELECT MIN(id) FROM facts WHERE topic_id = t.id)""")}
+        secret = set(seen[False]) - set(seen[True]) - named
+        aliases = [a for a in read("topic_aliases") if a["alias"] not in secret]
+        closed_topics = set()
+        for i, t in topics.items():
+            if facts.normalize(t["name"]) in secret:
+                other = sorted((a["alias"] not in seen[True], a["alias"]) for a in aliases if a["topic_id"] == i)
+                if other:
+                    t["name"] = seen[True].get(other[0][1], other[0][1])
+                else:
+                    closed_topics.add(i)
         kept = [f for f in read("facts") if f["topic_id"] not in closed_topics
                 and (f["author"] == "human" or (f["id"] in sourced and f["id"] not in hidden))]
+        for f in kept:  # «Имя части: текст» — так слияние с родителем подписывает факт
+            head, colon, rest = f["text"].partition(": ")
+            if colon and facts.normalize(head) in secret:
+                f["text"] = rest
         fact_ids = {f["id"] for f in kept}
         for f in kept:
             if f["replaced_by"] not in fact_ids:
@@ -133,8 +151,7 @@ def snapshot(conn: sqlite3.Connection, cfg: dict) -> Dict[str, Dict[str, dict]]:
                 topic_id = topics[topic_id]["parent_id"]
         rows = {
             "topics": [t for i, t in topics.items() if i in shown],
-            "topic_aliases": [a for a in read("topic_aliases") if a["topic_id"] in shown and (
-                a["alias"] not in secret or a["alias"] == facts.normalize(topics[a["topic_id"]]["name"]))],
+            "topic_aliases": [a for a in aliases if a["topic_id"] in shown],
             "topic_folders": [f for f in read("topic_folders") if f["topic_id"] in shown and f["project_key"] in keys],
             "records": records, "facts": kept,
             "fact_sources": [k for k in links if k["fact_id"] in fact_ids and k["record_id"] in known],
@@ -191,13 +208,19 @@ def open_copy(path: str) -> sqlite3.Connection:
     conn = db.connect(path)
     conn.executescript(SERVER_SCHEMA)
     conn.execute("PRAGMA secure_delete = ON")  # удалённое затираем, а не только помечаем свободным
+    return conn
+
+
+def prepare(path: str) -> None:
+    """Один раз при старте сервера и после стирания: настройка хранится в самой базе, а каждая запись мешает чтению."""
+    conn = open_copy(path)
     for table in ("records_fts", "facts_fts"):
         try:
             conn.execute(f"INSERT INTO {table} ({table}, rank) VALUES ('secure-delete', 1)")
         except sqlite3.OperationalError:  # SQLite старше 3.42 — так бывает только в тестах на Mac
             conn.rollback()
     conn.commit()
-    return conn
+    conn.close()
 
 
 def wipe(path: str) -> None:
@@ -205,12 +228,13 @@ def wipe(path: str) -> None:
     conn = open_copy(path)
     try:
         for table in (*TABLES, "records_fts", "facts_fts", "mirror_rows", "mirror_meta", "inbox", "mcp_clients"):
-            conn.execute(f"DELETE FROM {table}")
+            conn.execute(f"DROP TABLE IF EXISTS {table}")  # построчно полнотекстовый индекс затирается минутами
         conn.commit()
         conn.execute("VACUUM")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         conn.close()
+    prepare(path)
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> Optional[str]:
@@ -270,6 +294,7 @@ def apply_batch(conn: sqlite3.Connection, batch: dict) -> None:
             set_meta(conn, "settings", json.dumps(batch["meta"], ensure_ascii=False))
         if batch.get("final"):
             set_meta(conn, "synced_at", now_iso())
+            conn.execute("DELETE FROM inbox WHERE settled_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')")
 
 
 def queue(conn: sqlite3.Connection, tool: str, args: dict, client: Optional[str]) -> str:
@@ -310,9 +335,8 @@ def waiting(conn: sqlite3.Connection) -> List[dict]:
 
 
 def settle(conn: sqlite3.Connection, results: List[dict]) -> None:
-    conn.executemany("UPDATE inbox SET ok = ?, result = ? WHERE id = ?",
-                     [(int(bool(r["ok"])), str(r["result"]), str(r["id"])) for r in results])
-    conn.execute("DELETE FROM inbox WHERE ok IS NOT NULL AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')")
+    conn.executemany("UPDATE inbox SET ok = ?, result = ?, settled_at = ? WHERE id = ?",
+                     [(int(bool(r["ok"])), str(r["result"]), now_iso(), str(r["id"])) for r in results])
     conn.commit()
 
 
@@ -324,7 +348,7 @@ def waiting_text(conn: sqlite3.Connection) -> str:
         lines.append(f"- {a.get('topic')}: {a.get('text')} ({a.get('type')})" if op["tool"] == "remember"
                      else f"- №{a.get('id')} → {a.get('status')}")
     out = "\n\n## Записано отсюда, ждёт Mac\n" + "\n".join(lines) if lines else ""
-    bad = conn.execute("SELECT args, result FROM inbox WHERE ok = 0 AND created_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')").fetchall()
+    bad = conn.execute("SELECT args, result FROM inbox WHERE ok = 0 AND settled_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')").fetchall()
     if bad:
         out += "\n\n## Mac не принял\n" + "\n".join(
             f"- {json.loads(r['args']).get('text') or '№' + str(json.loads(r['args']).get('id'))}: {r['result']}" for r in bad)

@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS fact_sources (
     record_id INTEGER NOT NULL,
     PRIMARY KEY (fact_id, record_id)
 );
+CREATE INDEX IF NOT EXISTS fact_sources_record ON fact_sources (record_id);
 -- Очередь кандидатов из пересказа: их сводит consolidate.
 CREATE TABLE IF NOT EXISTS fact_candidates (
     id INTEGER PRIMARY KEY,
@@ -138,6 +139,7 @@ CREATE TABLE IF NOT EXISTS fact_candidates (
     result TEXT,
     error TEXT
 );
+CREATE INDEX IF NOT EXISTS fact_candidates_record ON fact_candidates (record_id);
 CREATE INDEX IF NOT EXISTS fact_candidates_pending ON fact_candidates (status, valid_from);
 -- Ручная привязка папки или репозитория к теме (brain/folders.py). topic_id NULL — отвязана руками,
 -- автоматическое правило её больше не привязывает.
@@ -282,22 +284,20 @@ def upsert(conn: sqlite3.Connection, rec: Record) -> str:
         )
         rid, status = row["id"], "changed"
     else:
+        # Номер удалённой записи новой не отдаём: на него ещё ссылаются факты, и она стала бы их источником.
         cur = conn.execute(
             """INSERT INTO records (id, source, external_id, title, body, location, project, kind,
                    started_at, updated_at, content_hash, ingested_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (next_record_id(conn), rec.source, rec.external_id, rec.title, rec.body, rec.location, rec.project, rec.kind,
+               VALUES ((SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM records), 0),
+                                       COALESCE((SELECT MAX(record_id) FROM fact_sources), 0),
+                                       COALESCE((SELECT MAX(record_id) FROM fact_candidates), 0))),
+                       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (rec.source, rec.external_id, rec.title, rec.body, rec.location, rec.project, rec.kind,
              rec.started_at, rec.updated_at, h, now_iso()),
         )
         rid, status = cur.lastrowid, "new"
     reindex(conn, rid)
     return status
-
-
-def next_record_id(conn: sqlite3.Connection) -> int:
-    """Номер удалённой записи новой не отдаём: на него ещё ссылаются факты, и чужой источник стал бы их источником."""
-    return 1 + max(conn.execute(f"SELECT COALESCE(MAX({c}), 0) FROM {t}").fetchone()[0]
-                   for c, t in (("id", "records"), ("record_id", "fact_sources"), ("record_id", "fact_candidates")))
 
 
 def reindex(conn: sqlite3.Connection, rid: int) -> None:

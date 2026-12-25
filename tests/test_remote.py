@@ -6,6 +6,8 @@ import hashlib
 import http.client
 import json
 import os
+import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -129,6 +131,93 @@ class CopyTests(Base):
         self.assertEqual([r[0] for r in copy.execute("SELECT id FROM facts ORDER BY id")], [good, said])
         self.assertIn("Полного текста здесь нет", self.tool(self.sign_in()[0]["access_token"], "get_record", id=chat))
 
+    def candidate(self, rid, topic, parent=None):
+        self.conn.execute("""INSERT INTO fact_candidates (record_id, topic, topic_kind, type, text, topic_parent, valid_from, status)
+                             VALUES (?, ?, 'project', 'state', 'x', ?, ?, 'applied')""", (rid, topic, parent, DAY))
+        self.conn.commit()
+
+    def test_names_known_only_from_mail_stay(self):
+        chat, mail = self.record("codex", "a", "Чат", project="~/dev/open"), self.record("gmail", "b", "Письмо")
+        self.fact("Здоровье", "Бегаю по утрам", chat)
+        health = facts.find_topic(self.conn, "Здоровье")["id"]
+        facts.add_alias(self.conn, health, "Клиника Онкология")
+        facts.add_alias(self.conn, health, "ЗОЖ")
+        parent = facts.get_or_create_topic(self.conn, "Развод с Ивановой", "project")
+        self.conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (parent["id"], health))
+        self.fact("Суд", "Дата назначена", chat)
+        for key in ("open", "divorce"):
+            self.conn.execute("INSERT INTO topic_folders VALUES (?, ?, ?)", (key, health, DAY))
+        self.candidate(chat, "Здоровье")
+        self.candidate(mail, "Клиника Онкология", "Развод с Ивановой")
+        self.candidate(mail, "Суд")
+        rows = mirror.snapshot(self.conn, self.cfg)
+        self.assertEqual([t["name"] for t in rows["topics"].values()], ["Здоровье"])
+        self.assertEqual(set(rows["topic_aliases"]), {"здоровье", "зож"})
+        self.assertEqual(set(rows["topic_folders"]), {"open"})
+        self.assertEqual(len(rows["facts"]), 1)
+
+    def test_number_of_deleted_record_is_not_reused(self):
+        gone = self.record("codex", "a", "Закрытый проект")
+        self.fact("Проект", "Секрет закрытого проекта", gone)
+        db.delete_records(self.conn, [gone])
+        self.assertNotEqual(self.record("codex", "b", "Обычный"), gone)
+        self.assertEqual(mirror.snapshot(self.conn, self.cfg)["facts"], {})
+
+    def test_mail_is_closed_whatever_else_is_excluded(self):
+        self.cfg["remote"]["exclude_sources"] = ["chatgpt_export"]
+        self.assertEqual(mirror.closed_sources(self.cfg), {"chatgpt", "gmail", "yandex_mail"})
+        self.cfg["remote"]["exclude_sources"] = ["опечатка"]
+        with self.assertRaises(ValueError):
+            self.push()
+        self.cfg["remote"].update(exclude_sources=[], mail=True)
+        self.assertEqual(mirror.closed_sources(self.cfg), set())
+
+    def test_start_of_message_is_not_a_title(self):
+        rid = self.record("codex", "a", "мой секретный вопрос", ai_title="Настройка")
+        bare = self.record("codex", "b", "ещё секретный вопрос")
+        rows = mirror.snapshot(self.conn, self.cfg)["records"]
+        self.assertEqual((rows[str(rid)]["title"], rows[str(bare)]["title"]), ("Настройка", "Разговор без названия"))
+
+    def test_closed_goes_first_and_leaves_no_trace(self):
+        for i in range(20):
+            self.record("notion", f"n{i}", f"Дневниковаястраница{i}", summary="сокровенное " * 50)
+        self.push()
+        self.cfg["sources"]["notion"]["summarize"] = False
+        self.record("codex", "z", "Новая")
+        real, calls = self.server.post, []
+
+        def broken(path, body):
+            if path == "/sync/apply":
+                calls.append(body)
+                if len(calls) == 2:
+                    raise RuntimeError("обрыв")
+            return real(path, body)
+
+        with mock.patch.object(self.server, "post", side_effect=broken), self.assertRaises(RuntimeError):
+            self.push()
+        self.assertEqual(self.copy().execute("SELECT COUNT(*) FROM records").fetchone()[0], 0)
+        self.push()
+        if sqlite3.sqlite_version_info >= (3, 42):
+            left = b"".join(p.read_bytes() for p in (self.tmp / "srv").glob("brain.db*"))
+            self.assertNotIn("сокровенное".encode(), left)
+        self.server.post("/sync/wipe", {})
+        self.assertEqual(self.copy().execute("SELECT COUNT(*) FROM records").fetchone()[0], 0)
+
+    def test_pushes_do_not_overlap_and_settings_are_reread(self):
+        self.cfg["remote"].update(enabled=True, url=self.server.url)
+        config.write_raw({"remote": {"enabled": True, "url": self.server.url, "exclude_sources": ["notion"]}})
+        self.record("notion", "n", "Закрыли только что")
+        with mock.patch.object(remote_client.secret_store, "get", return_value=KEY):
+            remote_client.after_sync(self.conn, self.cfg, lambda _: None)
+        self.assertEqual(remote_client.last(self.cfg)["last"]["records"], 0)
+        with remote_client.alone(self.cfg), self.assertRaises(RuntimeError):
+            with remote_client.alone(self.cfg, wait=0.1):
+                pass
+
+    def test_huge_record_and_long_line(self):
+        self.record("codex", "a", "Большая", summary="пароль" * 400000)
+        self.assertEqual(self.push()["records"], 1)
+
     def test_plain_passwords_are_masked(self):
         rid = self.record("codex", "a", "Сервер", summary="Вход: пароль: qwe_12x,z и password `Zx9$kkk1`. Пароль сменили в декабре.")
         row = mirror.snapshot(self.conn, self.cfg)["records"][str(rid)]
@@ -137,7 +226,7 @@ class CopyTests(Base):
         self.assertIn("Пароль сменили в декабре", row["summary"])
 
     def test_only_difference_is_sent_and_deletions_follow(self):
-        a, b = self.record("codex", "a", "Первая"), self.record("codex", "b", "Вторая")
+        a, b = self.record("codex", "a", "Первая", ai_title="Первая"), self.record("codex", "b", "Вторая")
         fid = self.fact("Клуб", "Цена клуба 990", a)
         self.assertEqual(self.push()["records"], 2)
         self.assertEqual((self.push()["sent"], self.push()["removed"]), (0, 0))
@@ -160,10 +249,10 @@ class CopyTests(Base):
         self.assertEqual(self.copy().execute("SELECT COUNT(*) FROM records").fetchone()[0], 30)
 
     def test_other_base_needs_replace(self):
-        self.record("codex", "a", "Настоящая")
+        self.record("codex", "a", "Настоящая", ai_title="Настоящая")
         self.push()
         demo_cfg = demo.settings(self.cfg, self.tmp / "demo")
-        demo_cfg["remote"].update(exclude_sources=[], bodies=True)
+        demo_cfg["remote"].update(mail=True, bodies=True)
         demo.build(demo_cfg)
         other = db.connect(demo_cfg["db_path"])
         self.addCleanup(other.close)
@@ -187,6 +276,7 @@ class CopyTests(Base):
 
     def test_offline_server_does_not_break_sync(self):
         self.cfg["remote"].update(enabled=True, url="http://127.0.0.1:1")
+        config.write_raw({"remote": {"enabled": True, "url": "http://127.0.0.1:1"}})
         log = []
         with mock.patch.object(remote_client.secret_store, "get", return_value=KEY):
             remote_client.after_sync(self.conn, self.cfg, log.append)
@@ -222,13 +312,27 @@ class WriteBackTests(Base):
             return real(path, body)
         return post
 
+    def test_result_with_text_from_mail_stays_on_mac(self):
+        mail = self.fact("Клуб", "Диагноз из письма", self.record("gmail", "m", "Письмо"))
+        chat = self.fact("Клуб", "Факт из чата", self.record("codex", "a", "Чат"))
+        facts.change_status(self.conn, mail, "replaced", replaced_by=chat, closed_at=DAY)
+        self.conn.commit()
+        self.push()
+        self.tool(self.sign_in()[0]["access_token"], "set_status", id=chat, status="wrong")
+        self.push()
+        self.assertEqual(facts.get_fact(self.conn, mail)["status"], "active")
+        self.assertNotIn("Диагноз", str([tuple(r) for r in self.copy().execute("SELECT * FROM inbox")]))
+        self.assertIn("Диагноз", self.conn.execute("SELECT result FROM remote_ops").fetchone()[0])
+
     def test_bad_writes(self):
         fid = self.fact("Клуб", "Цена клуба 990", self.record("codex", "a", "Первая"))
         self.push()
         token = self.sign_in()[0]["access_token"]
         for name, args in (("remember", {"text": "одно", "topic": "Клуб", "type": "state"}), ("remember", {"text": "два слова", "topic": "", "type": "state"}),
                            ("remember", {"text": "два слова", "topic": "Клуб", "type": "x"}), ("set_status", {"id": 999, "status": "done"}),
-                           ("set_status", {"id": fid, "status": "active"}), ("remember", {"text": "два слова", "topic": "К", "type": "state", "closes": [999]})):
+                           ("set_status", {"id": fid, "status": "active"}), ("remember", {"text": "два слова", "topic": "К", "type": "state", "closes": [999]}),
+                           ("remember", {"text": "два слова", "topic": "Клуб", "type": "state", "closes": str(fid)}),
+                           ("remember", {"text": "два слова", "topic": "Клуб", "type": "state", "closes": [10 ** 30]})):
             self.assertIn("Ошибка", self.tool(token, name, **args), (name, args))
         self.tool(token, "set_status", id=fid, status="done")
         self.tool(token, "remember", text="Другая тема совсем", topic="Другое", type="state", replaces=[fid])
@@ -264,7 +368,8 @@ class LoginTests(Base):
     def test_strangers_cannot_get_the_code(self):
         for uri in ("https://evil.ru/cb", "https://claude.ai.evil.ru/api/mcp/auth_callback", "https://claude.ai/other", "http://claude.ai/api/mcp/auth_callback",
                     "https://chatgpt.com/connector/../x", "https://chatgpt.com/connector/%2e%2e/x", "https://a@chatgpt.com/connector/x", "javascript:alert(1)",
-                    "https://chatgpt.com:8443/connector/x", "http://localhost.evil.ru/", "https://chatgpt.com\\@evil.ru/connector/x"):
+                    "https://chatgpt.com:8443/connector/x", "http://localhost.evil.ru/", "\r\nhttps://chatgpt.com/connector/x\r\nRefresh: 0;url=https://evil.ru/?q=", "https://chatgpt.com/connector/x\t",
+                    "http://localhost/cb\r\nX: 1", "https://chatgpt.com/connector/x?next=https://evil.ru", "https://chatgpt.com\\@evil.ru/connector/x"):
             self.assertEqual(self.http("POST", "/register", json.dumps({"redirect_uris": [uri]}))[0], 400, uri)
         q = self.query()
         for bad in ({"redirect_uri": CLAUDE}, {"client_id": q["client_id"][:-1] + "x"}, {"client_id": "я.я"}, {"code_challenge_method": "plain"},
@@ -284,6 +389,9 @@ class LoginTests(Base):
 
     def test_wrong_passwords_are_limited(self):
         q = self.query()
+        for i in range(80):  # чужие попытки с других адресов владельцу не мешают
+            self.app.auth.failures.append((oauth.time.time(), f"10.0.0.{i}"))
+        self.assertEqual(oauth.network("2001:db8:1:2:3::1"), oauth.network("2001:db8:1:2:ffff::9"))
         for _ in range(oauth.TRIES_PER_IP):
             self.assertEqual(self.form("/authorize", password="не тот", **q)[0], 403)
         self.assertEqual(self.form("/authorize", password=PASSWORD, **q)[0], 429)
@@ -315,6 +423,35 @@ class LoginTests(Base):
         q = self.query("http://127.0.0.1:1111/cb")
         self.assertEqual(self.form("/authorize", password=PASSWORD, **dict(q, redirect_uri="http://127.0.0.1:2222/cb"))[0], 302)
         self.assertEqual(self.form("/authorize", password=PASSWORD, **dict(q, redirect_uri="http://127.0.0.1:2222/other"))[0], 400)
+
+    def test_leftover_body_is_not_a_next_request(self):
+        inner = b"POST /register HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}"
+        for head in (b"GET /health HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(inner),
+                     b"POST /register HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}"):
+            with socket.create_connection(("127.0.0.1", self.port), 5) as s:
+                s.sendall(head + inner)
+                got = b""
+                try:
+                    while True:
+                        part = s.recv(65536)
+                        if not part:
+                            break
+                        got += part
+                except ConnectionResetError:
+                    pass
+            self.assertEqual(got.count(b"HTTP/1.1 "), 1)
+            self.assertIn(b"Connection: close", got)
+
+    def test_slow_and_extra_connections(self):
+        with mock.patch.object(remote_server, "BODY_SECONDS", 0.3), socket.create_connection(("127.0.0.1", self.port), 5) as s:
+            s.sendall(b"POST /token HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc")
+            self.assertEqual(s.recv(100), b"")
+        self.assertEqual(self.form("/token", x="y" * 17000)[0], 413)
+
+    def test_logout_cannot_race_with_refresh(self):
+        tokens, exchange = self.sign_in()
+        self.app.auth.logout()
+        self.assertEqual(self.form("/token", grant_type="refresh_token", refresh_token=tokens["refresh_token"], client_id=exchange["client_id"])[0], 400)
 
     def test_limits(self):
         self.assertEqual(self.http("POST", "/register", "x" * (300 * 1024))[0], 413)

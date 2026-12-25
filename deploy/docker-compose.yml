@@ -12,7 +12,7 @@ services:
     restart: unless-stopped
   caddy:
     image: caddy:2-alpine
-    env_file: server.env
+    environment: ["BRAIN_DOMAIN=${BRAIN_DOMAIN:?запускай с --env-file server.env}"]
     # Адрес, на котором слушать: если 443 на основном IP занят, задай BRAIN_BIND=<второй IP>.
     ports: ["${BRAIN_BIND:-0.0.0.0}:80:80", "${BRAIN_BIND:-0.0.0.0}:443:443"]
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]

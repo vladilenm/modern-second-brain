@@ -9,7 +9,9 @@ import base64
 import hashlib
 import hmac
 import json
+import ipaddress
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -21,7 +23,8 @@ from urllib.parse import urlsplit
 ACCESS_SECONDS = 3600
 REFRESH_SECONDS = 60 * 86400
 CODE_SECONDS = 120
-WINDOW, TRIES_PER_IP, TRIES_TOTAL = 900, 5, 60
+WINDOW, TRIES_PER_IP = 900, 5
+CHECKS_AT_ONCE = 2  # проверка пароля дорогая: больше двух сразу не считаем
 REUSE_GRACE = 60  # повтор обмена в первую минуту — потерянный ответ, а не кража
 ROUNDS = 600_000
 # Куда можно вернуться после входа: только ChatGPT и Claude. Иначе чужая программа выманила бы доступ нашей же страницей.
@@ -59,6 +62,8 @@ def check_password(password: str, stored: str) -> bool:
 
 def program(uri: str) -> Optional[str]:
     """Чей это адрес возврата; None — чужой, такому доступ не отдаём."""
+    if not re.fullmatch(r"[\x21-\x7e]+", uri or ""):  # urlsplit молча выбрасывает переводы строк, а в ответ они попали бы
+        return None
     try:
         parts = urlsplit(uri)
         host, port = parts.hostname or "", parts.port
@@ -68,11 +73,20 @@ def program(uri: str) -> Optional[str]:
         return None
     if parts.scheme == "http" and host in LOOPBACK:
         return "Программа на этом компьютере"
-    if parts.scheme == "https" and port in (None, 443) and host in RETURN_TO:
+    if parts.scheme == "https" and port in (None, 443) and host in RETURN_TO and not parts.query:
         name, path = RETURN_TO[host]
         if parts.path == path or (host == "chatgpt.com" and (parts.path.startswith(path + "/") or parts.path == "/connector_platform_oauth_redirect")):
             return name
     return None
+
+
+def network(ip: str) -> str:
+    """Адрес для счёта попыток; у IPv6 один хозяин владеет всей сетью /64."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    return str(ipaddress.ip_network((address, 64), strict=False)) if address.version == 6 else ip
 
 
 def same_return(asked: str, registered: str) -> bool:
@@ -88,6 +102,7 @@ class Auth:
         self.resource = self.issuer + "/mcp"
         self.path = Path(folder) / "auth.db"
         self.lock = threading.Lock()
+        self.checks = threading.BoundedSemaphore(CHECKS_AT_ONCE)
         self.codes: Dict[str, dict] = {}
         self.failures: List[tuple] = []
         with self._db() as conn:
@@ -140,15 +155,19 @@ class Auth:
 
     def login(self, q: dict, password: str, ip: str) -> Optional[str]:
         """Код для программы или None — пароль неверный."""
-        name, now = self.check_request(q), time.time()
+        name, now, ip = self.check_request(q), time.time(), network(ip)
         with self.lock:
             self.failures = [f for f in self.failures if f[0] > now - WINDOW]
-            if len(self.failures) >= TRIES_TOTAL or sum(f[1] == ip for f in self.failures) >= TRIES_PER_IP:
+            if sum(f[1] == ip for f in self.failures) >= TRIES_PER_IP:
                 raise OAuthError("slow_down", "Слишком много попыток. Подожди 15 минут", 429)
-            attempt = (now, ip, secrets.token_hex(4))
-            self.failures.append(attempt)  # считаем заранее: параллельные попытки не обходят предел
-        if not check_password(password, self.password):
-            return None
+            self.failures.append((now, ip))  # считаем заранее: параллельные попытки не обходят предел
+        if not self.checks.acquire(timeout=5):
+            raise OAuthError("slow_down", "Сервер занят. Попробуй ещё раз", 503)
+        try:
+            if not check_password(password, self.password):
+                return None
+        finally:
+            self.checks.release()
         code = secrets.token_urlsafe(32)
         with self.lock:
             self.failures = [f for f in self.failures if f[1] != ip]
@@ -167,7 +186,8 @@ class Auth:
             if (saved is None or saved["expires"] < time.time() or saved["client_id"] != q["client_id"]
                     or saved["uri"] != q.get("redirect_uri", saved["uri"]) or not hmac.compare_digest(made, saved["challenge"])):
                 raise OAuthError("invalid_grant", "код не подходит или устарел")
-            return self._issue(q["client_id"], saved["client"], secrets.token_hex(16))
+            with self.lock, self._db() as conn:
+                return self._issue(conn, q["client_id"], saved["client"], secrets.token_hex(16))
         if q.get("grant_type") == "refresh_token":
             now, value = time.time(), sha(q.get("refresh_token") or "")
             with self.lock, self._db() as conn:
@@ -175,20 +195,18 @@ class Auth:
                 stolen = row is not None and row[4] is not None and now - row[4] > REUSE_GRACE
                 if stolen:
                     conn.execute("DELETE FROM tokens WHERE family = ?", (row[0],))
-                elif row is not None and row[4] is None:
-                    conn.execute("UPDATE tokens SET used = ? WHERE hash = ?", (now, value))
-            if row is None or stolen or row[3] < now or row[1] != q["client_id"]:
-                raise OAuthError("invalid_grant", "нужно войти заново")
-            return self._issue(row[1], row[2], row[0])
+                elif row is not None and row[3] >= now and row[1] == q["client_id"]:
+                    conn.execute("UPDATE tokens SET used = COALESCE(used, ?) WHERE hash = ?", (now, value))
+                    return self._issue(conn, row[1], row[2], row[0])  # под той же блокировкой, что и logout
+            raise OAuthError("invalid_grant", "нужно войти заново")
         raise OAuthError("unsupported_grant_type")
 
-    def _issue(self, client_id: str, client: str, family: str) -> dict:
+    def _issue(self, conn: sqlite3.Connection, client_id: str, client: str, family: str) -> dict:
         now, access, refresh = time.time(), secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        with self.lock, self._db() as conn:
-            conn.execute("DELETE FROM tokens WHERE expires < ?", (now,))
-            conn.executemany("INSERT INTO tokens (hash, kind, family, client_id, client, expires) VALUES (?, ?, ?, ?, ?, ?)",
-                             [(sha(access), "access", family, client_id, client, now + ACCESS_SECONDS),
-                              (sha(refresh), "refresh", family, client_id, client, now + REFRESH_SECONDS)])
+        conn.execute("DELETE FROM tokens WHERE expires < ?", (now,))
+        conn.executemany("INSERT INTO tokens (hash, kind, family, client_id, client, expires) VALUES (?, ?, ?, ?, ?, ?)",
+                         [(sha(access), "access", family, client_id, client, now + ACCESS_SECONDS),
+                          (sha(refresh), "refresh", family, client_id, client, now + REFRESH_SECONDS)])
         return {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh, "scope": "brain"}
 
     def client(self, token: str) -> Optional[str]:

@@ -4,12 +4,14 @@
 """
 from __future__ import annotations
 
+import fcntl
 import gzip
 import json
 import os
 import secrets
 import sqlite3
 import time
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -22,6 +24,7 @@ from .timeutil import now_iso
 SERVICE = "brain-remote"
 BATCH_CHARS = 3_000_000
 MIN_PASSWORD = 12
+REFUSED = "номер факта или тема не подошли; причина — в журнале синхронизации на Mac"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -103,6 +106,30 @@ class Server:
             raise RuntimeError(f"сервер с копией не отвечает: {getattr(exc, 'reason', exc)}") from None
 
 
+@contextmanager
+def alone(cfg: dict, wait: float = 60):
+    """Одна отправка за раз: launchd и ручная вместе вернули бы на сервер только что закрытое."""
+    path = folder(cfg) / "push.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as lock:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > until:
+                    raise RuntimeError("другая отправка ещё идёт") from None
+                time.sleep(0.2)
+        yield
+
+
+def fresh(cfg: dict) -> dict:
+    """Что закрыто, решает config.json на сейчас: синхронизация могла начаться до того, как источник закрыли."""
+    now = config.load()
+    return dict(cfg, remote=now["remote"], sources=now["sources"])
+
+
 def push(conn: sqlite3.Connection, cfg: dict, server: Server, replace: bool = False, log: Callable[[str], None] = print) -> dict:
     """Забрать записанное с телефона, применить, отправить разницу. Оборвалось посередине — следующий раз продолжит."""
     base = mirror.base_id(conn)
@@ -110,14 +137,17 @@ def push(conn: sqlite3.Connection, cfg: dict, server: Server, replace: bool = Fa
     results = []
     for op in state["inbox"]:
         ok, text = mirror.apply_op(conn, op)
-        results.append({"id": op["id"], "ok": ok, "result": text})
+        # Подробности остаются здесь: в них бывают тексты и темы, которых на сервере быть не должно.
+        results.append({"id": op["id"], "ok": ok, "result": "применено" if ok else REFUSED})
         log(("с телефона: " if ok else "с телефона, не принято: ") + text)
-    if results:
-        server.post("/sync/settle", {"results": results})
     rows, there = mirror.snapshot(conn, cfg), state["hashes"]
     head = {"base": base, "replace": replace}
+    gone = {t: [k for k in keys if k not in rows.get(t, {})] for t, keys in there.items()}
+    removed = sum(map(len, gone.values()))
+    if removed:  # сначала убрать закрытое: оборвётся дальше — лишнего там уже нет
+        server.post("/sync/apply", dict(head, delete=gone))
     batch: Dict[str, List[dict]] = {}
-    size = sent = removed = 0
+    size = sent = 0
     for table, items in rows.items():
         for key, row in items.items():
             if there.get(table, {}).get(key) == mirror.row_hash(row):
@@ -128,9 +158,9 @@ def push(conn: sqlite3.Connection, cfg: dict, server: Server, replace: bool = Fa
             if size > BATCH_CHARS:
                 server.post("/sync/apply", dict(head, upsert=batch))
                 batch, size = {}, 0
-    gone = {t: [k for k in keys if k not in rows.get(t, {})] for t, keys in there.items()}
-    removed = sum(map(len, gone.values()))
-    server.post("/sync/apply", dict(head, upsert=batch, delete=gone, meta=mirror.meta(cfg), final=True))
+    server.post("/sync/apply", dict(head, upsert=batch, meta=mirror.meta(cfg), final=True))
+    if results:  # после фактов: иначе при обрыве запись с телефона на время пропала бы из обзора
+        server.post("/sync/settle", {"results": results})
     return {"sent": sent, "removed": removed, "applied": sum(r["ok"] for r in results), "refused": sum(not r["ok"] for r in results),
             "records": len(rows["records"]), "facts": len(rows["facts"])}
 
@@ -140,7 +170,11 @@ def after_sync(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] =
     if not (cfg["remote"]["enabled"] and cfg["remote"]["url"]) or cfg.get("demo"):
         return
     try:
-        result = push(conn, cfg, Server(cfg["remote"]["url"]), log=log)
+        with alone(cfg):
+            cfg = fresh(cfg)
+            if not cfg["remote"]["enabled"]:
+                return
+            result = push(conn, cfg, Server(cfg["remote"]["url"]), log=log)
         note(cfg, None, result)
         log(f"копия на сервере: отправлено {result['sent']}, удалено {result['removed']}")
     except Exception as exc:  # noqa: BLE001 — копия не должна мешать главной базе

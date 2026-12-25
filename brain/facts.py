@@ -511,6 +511,8 @@ def remember(conn: sqlite3.Connection, text, topic: str, type_: str, topic_kind:
     due = str(due or "").strip() or None
     if due and not DATE.match(due):
         raise ValueError("due: дата в виде ГГГГ-ММ-ДД")
+    if isinstance(replaces, (str, int)) or isinstance(closes, (str, int)):  # «12» строкой — это не номера 1 и 2
+        raise ValueError("replaces и closes — списки номеров: [12, 15]")
     replaces, closes = [int(x) for x in replaces or []], [int(x) for x in closes or []]
     targets = {}
     for fact_id in replaces + closes:

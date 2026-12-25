@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from typing import List, Optional
 
@@ -262,18 +263,25 @@ def cmd_remote(args, cfg) -> int:
         if args.action == "logout":
             print(f"Закрыт доступ программ: {server.post('/sync/logout', {})['closed']}. Войти заново можно с паролем")
             return 0
+        if args.action == "wipe":
+            server.post("/sync/wipe", {})
+            remote.enable(False)
+            print("Копия на сервере стёрта, доступ программ закрыт, отправка выключена. Главная база на месте")
+            return 0
         from pathlib import Path
+        real = cfg
         if args.demo:
             from . import demo
             folder = Path(cfg["db_path"]).expanduser().parent / "remote" / "demo"
-            cfg = dict(demo.settings(cfg, folder), remote=dict(cfg["remote"], exclude_sources=[], bodies=True))
+            cfg = dict(demo.settings(cfg, folder), remote=dict(cfg["remote"], exclude_sources=[], mail=True, bodies=True))
             if not Path(cfg["db_path"]).exists():
                 demo.build(cfg)
         conn = db.connect(cfg["db_path"])
-        result = remote.push(conn, cfg, server, replace=args.replace)
+        with remote.alone(real):
+            result = remote.push(conn, cfg if args.demo else remote.fresh(cfg), server, replace=args.replace)
         if not args.demo:
             remote.note(cfg, None, result)
-    except (RuntimeError, ValueError) as exc:
+    except (RuntimeError, ValueError, sqlite3.Error) as exc:
         print(f"Не получилось: {exc}", file=sys.stderr)
         return 1
     print(f"На сервере записей {result['records']}, фактов {result['facts']}; отправлено {result['sent']}, удалено {result['removed']}")
@@ -462,8 +470,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("mcp", help="запустить MCP-сервер (stdio)")
     s.set_defaults(func=cmd_mcp)
 
-    s = sub.add_parser("remote", help="копия на своём сервере для ChatGPT и Claude: setup <адрес>, push, on, off, status, logout")
-    s.add_argument("action", choices=("setup", "push", "on", "off", "status", "logout"))
+    s = sub.add_parser("remote", help="копия на своём сервере для ChatGPT и Claude: setup <адрес>, push, on, off, status, logout, wipe — стереть копию")
+    s.add_argument("action", choices=("setup", "push", "on", "off", "status", "logout", "wipe"))
     s.add_argument("url", nargs="?", help="адрес сервера для setup")
     s.add_argument("--demo", action="store_true", help="push: отправить демо-базу вместо настоящей")
     s.add_argument("--replace", action="store_true", help="push: заменить лежащую там копию другой базы")

@@ -283,15 +283,21 @@ def upsert(conn: sqlite3.Connection, rec: Record) -> str:
         rid, status = row["id"], "changed"
     else:
         cur = conn.execute(
-            """INSERT INTO records (source, external_id, title, body, location, project, kind,
+            """INSERT INTO records (id, source, external_id, title, body, location, project, kind,
                    started_at, updated_at, content_hash, ingested_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (rec.source, rec.external_id, rec.title, rec.body, rec.location, rec.project, rec.kind,
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (next_record_id(conn), rec.source, rec.external_id, rec.title, rec.body, rec.location, rec.project, rec.kind,
              rec.started_at, rec.updated_at, h, now_iso()),
         )
         rid, status = cur.lastrowid, "new"
     reindex(conn, rid)
     return status
+
+
+def next_record_id(conn: sqlite3.Connection) -> int:
+    """Номер удалённой записи новой не отдаём: на него ещё ссылаются факты, и чужой источник стал бы их источником."""
+    return 1 + max(conn.execute(f"SELECT COALESCE(MAX({c}), 0) FROM {t}").fetchone()[0]
+                   for c, t in (("id", "records"), ("record_id", "fact_sources"), ("record_id", "fact_candidates")))
 
 
 def reindex(conn: sqlite3.Connection, rid: int) -> None:

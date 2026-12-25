@@ -10,6 +10,8 @@ import html
 import json
 import os
 import secrets
+import threading
+import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,6 +20,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from . import __version__, config, connectors, mcp_server, mirror, oauth, projects
 
+MAX_FORM = 16 * 1024  # без входа больше не читаем
+BODY_SECONDS, REQUESTS_AT_ONCE = 30, 64
 MAX_BODY, MAX_SYNC, MAX_UNPACKED = 256 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024
 VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
 FIELDS = ("response_type", "client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource")
@@ -87,7 +91,7 @@ class App:
         conn = mirror.open_copy(self.db_path)
         try:
             text, bad = mirror.queue(conn, name, args, client), False
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, OverflowError) as exc:
             text, bad = f"Ошибка: {exc}", True
         finally:
             conn.close()
@@ -95,6 +99,10 @@ class App:
 
     def sync(self, path: str, body: dict) -> dict:
         if path == "/sync/logout":
+            return {"closed": self.auth.logout()}
+        if path == "/sync/wipe":
+            mirror.wipe(self.db_path)
+            self.cfg = self.load()
             return {"closed": self.auth.logout()}
         conn = mirror.open_copy(self.db_path)
         try:
@@ -113,6 +121,7 @@ class App:
                     conn.commit()
                 mirror.apply_batch(conn, body)
                 if body.get("final"):
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # удалённое не должно остаться и в журнале
                     self.cfg = self.load()
                 return {"ok": True}
         finally:
@@ -123,17 +132,21 @@ class App:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version, sys_version = "brain", ""
-    timeout = 60
+    timeout = 20
     app: App
 
     def log_message(self, *args) -> None:  # в адресах бывают коды входа — журнал не ведём
         pass
 
     def reply(self, status: int, data=None, headers: Optional[dict] = None, kind: str = "application/json") -> None:
+        # Одно соединение — один запрос: остаток чужого тела не станет чужим запросом в общем соединении прокси.
+        self.close_connection = True
         raw = b"" if data is None else (data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8"))
         self.send_response(status)
         for k, v in {"Content-Type": kind, "Content-Length": str(len(raw)), "Cache-Control": "no-store",
-                     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", **(headers or {})}.items():
+                     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Connection": "close", **(headers or {})}.items():
+            if "\r" in v or "\n" in v:
+                raise RuntimeError("перевод строки в заголовке")
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
@@ -151,10 +164,22 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", ""))
         except ValueError:
             size = -1
-        if not 0 <= size <= limit:
-            self.close_connection = True
+        if not 0 <= size <= limit or self.headers.get("Transfer-Encoding"):
             raise oauth.OAuthError("invalid_request", "слишком большой запрос или нет длины", 413)
-        return self.rfile.read(size)
+        raw, until = b"", time.monotonic() + BODY_SECONDS  # срок на всё тело, а не на каждый кусочек
+        while len(raw) < size:
+            self.connection.settimeout(max(0.01, until - time.monotonic()))
+            part = self.rfile.read1(min(65536, size - len(raw)))
+            if not part:
+                raise ConnectionError("тело оборвано")
+            raw += part
+        self.connection.settimeout(self.timeout)
+        return raw
+
+    def drain(self) -> None:
+        """Отказ без входа: маленькое тело дочитываем, иначе обрыв соединения съест сам ответ."""
+        if (self.headers.get("Content-Length") or "").isdigit() and int(self.headers["Content-Length"]) <= MAX_FORM:
+            self.body(MAX_FORM)
 
     def bearer(self) -> str:
         kind, _, value = (self.headers.get("Authorization") or "").partition(" ")
@@ -177,13 +202,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(exc.status, {"error": exc.error, "error_description": exc.description})
         except mirror.WrongBase as exc:
             self.reply(409, {"error": str(exc)})
-        except (ConnectionError, TimeoutError):
+        except (ConnectionError, OSError):  # сюда же socket.timeout
             self.close_connection = True
-        except (ValueError, KeyError, TypeError, AttributeError, zlib.error):
-            self.close_connection = True
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, zlib.error):
             self.reply(400, {"error": "invalid_request"})
         except Exception:  # noqa: BLE001 — подробности ошибки наружу не отдаём
-            self.close_connection = True
             self.reply(500, {"error": "server_error"})
 
     def get(self, path: str) -> None:
@@ -214,7 +237,8 @@ class Handler(BaseHTTPRequestHandler):
         hidden = "".join(f'<input type="hidden" name="{f}" value="{html.escape(q[f], quote=True)}">' for f in FIELDS if q.get(f))
         alert = f'<p role="alert">{html.escape(problem)}</p>' if problem else ""
         self.page(status, f"<p><b>{html.escape(name)}</b> просит доступ к твоей базе: читать её и записывать факты.</p>"
-                          "<p>Не ты начал вход — закрой страницу.</p>"
+                          f"<p>Вводи пароль, только если подключение начато только что в твоём аккаунте {html.escape(name)}. "
+                          "Страница открылась по чьей-то ссылке — закрой её.</p>"
                           f'{alert}<form method="post" action="/authorize">{hidden}<label for="p">Пароль от второго мозга</label>'
                           '<input id="p" name="password" type="password" autocomplete="current-password" autofocus required>'
                           "<button>Разрешить</button></form>", q["redirect_uri"])
@@ -227,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         if path.startswith("/sync/"):
             if not hmac.compare_digest(oauth.sha(self.bearer()), app.sync_key):
-                self.close_connection = True
+                self.drain()
                 return self.reply(401, {"error": "ключ синхронизации не подходит"})
             raw = self.body(MAX_SYNC)
             if self.headers.get("Content-Encoding") == "gzip":
@@ -239,10 +263,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/mcp":
             client = app.auth.client(self.bearer())
             if client is None:
-                self.close_connection = True  # тело не читали
+                self.drain()
                 return self.need_login()
             return self.mcp(json.loads(self.body(MAX_BODY)), client)
-        raw = self.body(MAX_BODY)
+        raw = self.body(MAX_FORM)
         if path == "/register":
             return self.reply(201, app.auth.register(json.loads(raw)))
         form = dict(parse_qsl(raw.decode("utf-8"), keep_blank_values=True))
@@ -274,11 +298,31 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {"jsonrpc": "2.0", "id": msg["id"], **answer})
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.slots = threading.BoundedSemaphore(REQUESTS_AT_ONCE)
+
+    def process_request(self, request, client_address) -> None:
+        if not self.slots.acquire(timeout=1):  # потоков не больше предела: лишнее соединение закрываем сразу
+            return self.shutdown_request(request)
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request, client_address) -> None:  # обрывы соединений — не событие
+        pass
+
+
 def make_server(folder: str, url: str, password: str, sync_key: str, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
     app = App(folder, url, password, sync_key)
-    httpd = ThreadingHTTPServer((host, port), type("RemoteHandler", (Handler,), {"app": app}))
-    httpd.daemon_threads = True
-    return httpd
+    return Server((host, port), type("RemoteHandler", (Handler,), {"app": app}))
 
 
 def main() -> int:

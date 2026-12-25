@@ -1,7 +1,7 @@
 // «Разбор старого»: залежавшиеся задачи и темы, которые просятся слиться. База предлагает, решает человек;
 // каждое действие можно вернуть. Спека: docs/superpowers/specs/2026-12-25-clean-picture-design.md.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Review, type ReviewAction, type ReviewGroup, type ReviewMerges } from "../api";
+import { api, type Review, type ReviewAction, type ReviewGroup, type ReviewMerges, type TopicRef } from "../api";
 import type { ToastState } from "../components/Toast";
 import { dm, message, words } from "../format";
 import { FACTS } from "../labels";
@@ -56,16 +56,17 @@ function Group({ group, act, busy }: { group: ReviewGroup; act: Act; busy: boole
 }
 
 function Merges({ group, merge, skip, busy }: {
-  group: ReviewMerges; merge: (topics: string[], into: string) => void; skip: (topics: string[], into: string) => void; busy: boolean;
+  group: ReviewMerges; merge: (topics: TopicRef[], into: TopicRef) => void; skip: (topics: TopicRef[], into: TopicRef) => void; busy: boolean;
 }) {
-  const names = group.items.map((i) => i.topic);
+  const into = { id: group.id, name: group.into };
+  const refs = group.items.map((i) => ({ id: i.id, name: i.topic }));
   return (
     <section className="card glass rv-group" data-into={group.into}>
       <div className="card-head">
         <h3>Влить в «<a href={topicHref(group.into)}>{group.into}</a>»</h3>
-        {names.length > 1 && (
+        {refs.length > 1 && (
           <div className="rv-act">
-            <button className="btn sm" type="button" disabled={busy} data-act="mergeall" onClick={() => merge(names, group.into)}>Слить все {names.length}</button>
+            <button className="btn sm" type="button" disabled={busy} data-act="mergeall" onClick={() => merge(refs, into)}>Слить все {refs.length}</button>
           </div>
         )}
       </div>
@@ -79,8 +80,8 @@ function Merges({ group, merge, skip, busy }: {
             </div>
           </div>
           <div className="rv-act">
-            <button className="btn sm" type="button" disabled={busy} data-act="merge" onClick={() => merge([i.topic], group.into)}>Слить</button>
-            <button className="btn sm" type="button" disabled={busy} data-act="skip" onClick={() => skip([i.topic], group.into)}>Не предлагать</button>
+            <button className="btn sm" type="button" disabled={busy} data-act="merge" onClick={() => merge([{ id: i.id, name: i.topic }], into)}>Слить</button>
+            <button className="btn sm" type="button" disabled={busy} data-act="skip" onClick={() => skip([{ id: i.id, name: i.topic }], into)}>Не предлагать</button>
           </div>
         </div>
       ))}
@@ -92,54 +93,65 @@ export function ReviewPage({ notify }: { notify: (t: ToastState) => void }) {
   const [data, setData] = useState<Review | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const running = useRef(false);
+  const queue = useRef<Promise<void>>(Promise.resolve());
   // Уведомление гаснет за секунды, а действие могло быть над сотней пунктов: последнее можно вернуть, пока открыта страница.
   const [last, setLast] = useState<ToastState | null>(null);
 
   const load = useCallback(() => api.review().then((d) => { setData(d); setError(null); }).catch((e) => setError(message(e))), []);
   useEffect(() => { void load(); }, [load]);
 
-  if (error) return <p className="banner" role="alert">{error}</p>;
+  const banner = error && (
+    <p className="banner" role="alert">{error} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button></p>
+  );
+  if (!data && banner) return banner;
   if (!data) return <div className="skel" style={{ height: 320, marginTop: 44 }} aria-busy="true" aria-label="Загрузка" />;
 
-  // Действие → свежий список → уведомление с «Вернуть». Пока идёт одно, второе не начинаем.
-  const run = async (action: () => Promise<ToastState>) => {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    let toast: ToastState;
-    try {
-      toast = await action();
-    } catch (e) {
-      toast = { text: `Не получилось: ${message(e)}` };
-    }
-    await load();
-    running.current = false;
-    setBusy(false);
-    setLast(toast.action ? toast : null);
-    notify(toast);
+  // Действие → свежий список → уведомление с «Вернуть». Действия идут по очереди: «Вернуть» из уведомления можно
+  // нажать, пока выполняется другое. Не получилось — прошлая плашка «Вернуть» остаётся.
+  const run = (action: () => Promise<ToastState>, undoing = false) => {
+    queue.current = queue.current.then(async () => {
+      setBusy(true);
+      let toast: ToastState;
+      try {
+        toast = await action();
+        if (toast.action || undoing) setLast(toast.action ? toast : null);
+      } catch (e) {
+        toast = { text: `Не получилось: ${message(e)}` };
+      }
+      await load();
+      setBusy(false);
+      notify(toast);
+    });
   };
-  const back = (undo: () => Promise<unknown>): ToastState["action"] => ({
-    label: "Вернуть", run: () => { void run(async () => { await undo(); return { text: "Вернул как было" }; }); },
+  const back = (undo: () => Promise<string | void>): ToastState["action"] => ({
+    label: "Вернуть", run: () => run(async () => ({ text: (await undo()) || "Вернул как было" }), true),
   });
-  const act: Act = (ids, action) => void run(async () => {
-    const { changed } = await api.reviewFacts(ids, action);
-    if (!changed.length) return { text: "Эти пункты уже кто-то изменил — список обновлён" };
-    return { text: `${words(changed.length, ITEMS)}: ${ACTIONS.find((a) => a.action === action)?.done}`, action: back(() => api.reviewFacts(changed, "undo")) };
+  const act: Act = (ids, action) => run(async () => {
+    const done = await api.reviewFacts(ids, action);
+    if (!done.changed.length) return { text: "Эти пункты уже кто-то изменил — список обновлён" };
+    return {
+      text: `${words(done.changed.length, ITEMS)}: ${ACTIONS.find((a) => a.action === action)?.done}`,
+      action: back(async () => {
+        const { changed } = await api.reviewUndo(done);
+        const lost = done.changed.length - changed.length;
+        if (lost) return `Вернул ${changed.length} из ${done.changed.length}: остальные с тех пор изменились`;
+      }),
+    };
   });
-  const merge = (topics: string[], into: string) => void run(async () => {
+  const merge = (topics: TopicRef[], into: TopicRef) => run(async () => {
     const res = await api.reviewMerge(topics, into);
-    return { text: topics.length === 1 ? `«${topics[0]}» влита в «${res.into}»` : `${words(topics.length, TOPICS)} влито в «${res.into}»`,
-      action: back(() => api.reviewUnmerge(res.merges)) };
+    return { text: topics.length === 1 ? `«${topics[0].name}» влита в «${res.into}»` : `${words(topics.length, TOPICS)} влито в «${res.into}»`,
+      action: back(async () => { await api.reviewUnmerge(res.merges); }) };
   });
-  const skip = (topics: string[], into: string) => void run(async () => {
+  const skip = (topics: TopicRef[], into: TopicRef) => run(async () => {
     await api.reviewSkip(topics, into);
-    return { text: "Больше не предложу" };
+    return { text: "Больше не предложу", action: back(async () => { await api.reviewSkip(topics, into, false); }) };
   });
   const everything = data.groups.flatMap((g) => g.facts.map((f) => f.id));
 
   return (
     <>
+      {banner}
       <header className="phead rise">
         <p className="crumbs"><a href="#">Сегодня</a> / Разбор</p>
         <h1>Разобрать старое</h1>

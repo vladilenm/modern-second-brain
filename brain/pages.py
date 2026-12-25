@@ -75,8 +75,9 @@ def fact_line(conn: sqlite3.Connection, f, now: Optional[datetime] = None, with_
 
 
 def is_stale(f, now: Optional[datetime], stale_days: int) -> bool:
-    """Давно без упоминаний. Просроченное сюда не попадает: оно всегда на виду."""
+    """Давно без упоминаний. Со сроком сюда не попадает: ненаступивший ещё ждёт, просроченное всегда на виду."""
     return (f["type"] in STALE_TYPES and not overdue_days(f, now)
+            and not (f["due"] and f["due"] >= _now(now).date().isoformat())
             and age_days(max(f["last_mentioned_at"], f["checked_at"] or ""), _now(now)) > stale_days)
 
 

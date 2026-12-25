@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
@@ -148,6 +149,7 @@ CREATE TABLE IF NOT EXISTS topic_folders (
 -- Слияния тем (facts.merge_topics): что переехало, чтобы слияние можно было отменить.
 CREATE TABLE IF NOT EXISTS topic_merges (
     id INTEGER PRIMARY KEY,
+    topic_id INTEGER NOT NULL,    -- номер влитой темы: новым темам его не отдаём (facts.new_topic_id)
     moved TEXT NOT NULL,          -- JSON: тема, синонимы, номера фактов, части, папки
     merged_at TEXT NOT NULL,
     undone_at TEXT
@@ -196,8 +198,28 @@ def migrate(conn: sqlite3.Connection) -> None:
     for table, column in (("topics", "parent_id INTEGER"), ("fact_candidates", "topic_parent TEXT"),
                           ("facts", "checked_at TEXT")):
         if column.split()[0] not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc):  # колонку только что добавил соседний процесс
+                    raise
             conn.commit()
+
+
+@contextmanager
+def writing(conn: sqlite3.Connection):
+    """Всё или ничего, и никто другой между чтением и записью: блокировка берётся до первого SELECT.
+    Внутри уже открытой записи — часть её."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
 
 
 def connect(path: str) -> sqlite3.Connection:

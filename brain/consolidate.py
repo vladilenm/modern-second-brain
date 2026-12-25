@@ -12,6 +12,7 @@ import sqlite3
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from . import facts, summarize
+from .db import writing
 
 OPS = ("add", "replace", "close", "cancel", "same", "outdated")
 # Большой теме не нужно показывать всю историю: хватает фактов, которые упоминали последними.
@@ -152,6 +153,8 @@ def run(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print)
     done = failed = 0
     for root_id in order:
         topic = facts.get_topic(conn, root_id)
+        if topic is None:
+            continue  # пока сводили другие темы, эту влили в другую: кандидаты дождутся следующего прогона
         family = facts.subtree_ids(conn, root_id)
         names = {r["id"]: r["name"] for r in conn.execute(
             f"SELECT id, name FROM topics WHERE id IN ({', '.join('?' * len(family))})", family)}
@@ -172,15 +175,17 @@ def run(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print)
                 log(f"  тема «{topic['name']}» не сведена: {exc}")
                 break  # остальные кандидаты темы ждут: порядок по времени важен
             placed: Dict[str, int] = {}  # "cN" → факт, на который пришёлся кандидат N этой пачки
-            for index, cand in enumerate(chunk, 1):
-                op, target = chosen.get(index, ("add", None))
-                if isinstance(target, str):
-                    target = placed.get(target)
-                result, fact_id = apply(conn, cand["topic_id"], cand, op, target, family)
-                placed[f"c{index}"] = fact_id
-                conn.execute("UPDATE fact_candidates SET status = 'applied', result = ?, error = NULL WHERE id = ?",
-                             (result, cand["id"]))
-            conn.commit()
+            with writing(conn):
+                for index, cand in enumerate(chunk, 1):
+                    op, target = chosen.get(index, ("add", None))
+                    if isinstance(target, str):
+                        target = placed.get(target)
+                    # Пока модель думала, темы могли слить в панели: тему ищем заново, имя влитой ведёт в приёмник.
+                    home = facts.get_or_create_topic(conn, cand["topic"], cand["topic_kind"], parent=cand["topic_parent"])
+                    result, fact_id = apply(conn, home["id"], cand, op, target, facts.family_ids(conn, home["id"]))
+                    placed[f"c{index}"] = fact_id
+                    conn.execute("UPDATE fact_candidates SET status = 'applied', result = ?, error = NULL WHERE id = ?",
+                                 (result, cand["id"]))
         else:
             done += 1
     log(f"сведено тем {done}, ошибок {failed}, кандидатов в очереди {pending_count(conn)}")

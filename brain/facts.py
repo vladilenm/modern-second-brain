@@ -13,6 +13,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional, Tuple
 
+from .db import writing
 from .search import query_terms
 from .timeutil import now_iso
 
@@ -74,8 +75,8 @@ def get_or_create_topic(conn: sqlite3.Connection, name: str, kind: str = "area",
     parent_id = None
     if parent and kind != "self" and normalize(parent) not in (normalize(title), "", *TYPES, *KINDS):
         parent_id = get_or_create_topic(conn, parent, "project", now)["id"]
-    cur = conn.execute("INSERT INTO topics (name, kind, created_at, parent_id) VALUES (?, ?, ?, ?)",
-                       (title, kind, now or now_iso(), parent_id))
+    cur = conn.execute("INSERT INTO topics (id, name, kind, created_at, parent_id) VALUES (?, ?, ?, ?, ?)",
+                       (new_topic_id(conn), title, kind, now or now_iso(), parent_id))
     add_alias(conn, cur.lastrowid, title)
     return conn.execute("SELECT * FROM topics WHERE id = ?", (cur.lastrowid,)).fetchone()
 
@@ -310,46 +311,63 @@ def set_conflict(conn: sqlite3.Connection, fact_id: int, note: str, now: Optiona
 
 
 def names_topic(text: str, name: str) -> bool:
-    """Понятно ли из текста факта, о какой теме речь: в нём есть её имя целиком."""
-    return normalize(name) in normalize(text)
+    """Понятно ли из текста, о какой теме речь: в нём есть её имя целыми словами («бот» — не «работа»)."""
+    key = normalize(name)
+    pattern = r"(?<![^\W_])" + r"[\W_]*".join(map(re.escape, key)) + r"(?![^\W_])"
+    return bool(key) and re.search(pattern, text.lower().replace("ё", "е")) is not None
+
+
+def new_topic_id(conn: sqlite3.Connection) -> int:
+    """Номер влитой темы новой не отдаём: на него ссылается журнал слияний, и тема может вернуться."""
+    return conn.execute("""SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM topics), 0),
+                                          COALESCE((SELECT MAX(topic_id) FROM topic_merges), 0))""").fetchone()[0]
+
+
+def _hang(conn: sqlite3.Connection, topic_id: int, parent: Optional[int]) -> None:
+    """Повесить тему под родителя, если он есть и не лежит под ней самой: дерево могли перестроить."""
+    if parent is not None and (get_topic(conn, parent) is None or parent in subtree_ids(conn, topic_id)):
+        parent = None
+    conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (parent, topic_id))
 
 
 def merge(conn: sqlite3.Connection, source: str, target: str, now: Optional[str] = None) -> Tuple[str, int]:
     """Факты темы source переезжают в target, её имя и синонимы становятся синонимами target.
     Часть вливается в тему выше — к тексту факта добавляется имя части: «Сценарий ещё не утверждён»
     в общей теме без него непонятен. Возвращает сообщение и номер слияния для undo_merge."""
-    src, dst = find_topic(conn, source), find_topic(conn, target)
-    if src is None or dst is None:
-        raise ValueError(f"тема не найдена: {source if src is None else target}")
-    if src["id"] == dst["id"]:
-        raise ValueError("это одна и та же тема")
-    rows = conn.execute("SELECT id, text FROM facts WHERE topic_id = ?", (src["id"],)).fetchall()
-    named = [r["id"] for r in rows if not names_topic(r["text"], src["name"])] \
-        if src["id"] in subtree_ids(conn, dst["id"]) else []
-    moved = {
-        "topic": dict(src), "into": dst["id"], "into_parent": dst["parent_id"], "named": named,
-        "facts": [r["id"] for r in rows],
-        "aliases": [r[0] for r in conn.execute("SELECT alias FROM topic_aliases WHERE topic_id = ?", (src["id"],))],
-        "parts": [r[0] for r in conn.execute("SELECT id FROM topics WHERE parent_id = ? AND id != ?",
-                                             (src["id"], dst["id"]))],
-        "folders": [r[0] for r in conn.execute("SELECT project_key FROM topic_folders WHERE topic_id = ?", (src["id"],))],
-    }
-    cur = conn.execute("INSERT INTO topic_merges (moved, merged_at) VALUES (?, ?)",
-                       (json.dumps(moved, ensure_ascii=False), now or now_iso()))
-    conn.executemany("UPDATE facts SET text = ? || text WHERE id = ?", [(f"{src['name']}: ", i) for i in named])
-    conn.execute("UPDATE facts SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
-    conn.execute("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
-    # Части source становятся частями target; если target сам был частью source — встаёт на её место.
-    if dst["parent_id"] == src["id"]:
-        conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (src["parent_id"], dst["id"]))
-    conn.execute("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id != ?", (dst["id"], src["id"], dst["id"]))
-    # Ручные привязки папок к source переходят к target: иначе ссылались бы на удалённую тему.
-    conn.execute("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
-    conn.execute("DELETE FROM topics WHERE id = ?", (src["id"],))
-    for (fact_id,) in conn.execute("SELECT id FROM facts WHERE topic_id = ?", (dst["id"],)).fetchall():
-        reindex_fact(conn, fact_id)
-    conn.commit()
-    return f"«{src['name']}» влита в «{dst['name']}»: фактов перенесено {len(rows)}, имя стало синонимом", cur.lastrowid
+    with writing(conn):
+        src, dst = find_topic(conn, source), find_topic(conn, target)
+        if src is None or dst is None:
+            raise ValueError(f"тема не найдена: {source if src is None else target}")
+        if src["id"] == dst["id"]:
+            raise ValueError("это одна и та же тема")
+        rows = conn.execute("SELECT id, text FROM facts WHERE topic_id = ?", (src["id"],)).fetchall()
+        named = [r["id"] for r in rows if not names_topic(r["text"], src["name"])] \
+            if src["id"] in subtree_ids(conn, dst["id"]) else []
+        moved = {
+            "topic": dict(src), "into": dst["id"], "named": named, "facts": [r["id"] for r in rows],
+            # Приёмник лежал внутри влитой темы (на любой глубине) — запоминаем, под кем.
+            "inside": dst["parent_id"] if dst["id"] in subtree_ids(conn, src["id"]) else None,
+            "aliases": [r[0] for r in conn.execute("SELECT alias FROM topic_aliases WHERE topic_id = ?", (src["id"],))],
+            "parts": [r[0] for r in conn.execute("SELECT id FROM topics WHERE parent_id = ? AND id != ?",
+                                                 (src["id"], dst["id"]))],
+            "folders": [r[0] for r in conn.execute("SELECT project_key FROM topic_folders WHERE topic_id = ?",
+                                                   (src["id"],))],
+        }
+        merge_id = conn.execute("INSERT INTO topic_merges (topic_id, moved, merged_at) VALUES (?, ?, ?)",
+                                (src["id"], json.dumps(moved, ensure_ascii=False), now or now_iso())).lastrowid
+        conn.executemany("UPDATE facts SET text = ? || text WHERE id = ?", [(f"{src['name']}: ", i) for i in named])
+        conn.execute("UPDATE facts SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
+        conn.execute("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
+        # Приёмник изнутри source встаёт на её место — раньше, чем получит её части: иначе вышло бы кольцо.
+        if moved["inside"] is not None:
+            conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (src["parent_id"], dst["id"]))
+        conn.execute("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id != ?", (dst["id"], src["id"], dst["id"]))
+        # Ручные привязки папок к source переходят к target: иначе ссылались бы на удалённую тему.
+        conn.execute("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
+        conn.execute("DELETE FROM topics WHERE id = ?", (src["id"],))
+        for (fact_id,) in conn.execute("SELECT id FROM facts WHERE topic_id = ?", (dst["id"],)).fetchall():
+            reindex_fact(conn, fact_id)
+    return f"«{src['name']}» влита в «{dst['name']}»: фактов перенесено {len(rows)}, имя стало синонимом", merge_id
 
 
 def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
@@ -359,43 +377,43 @@ def merge_topics(conn: sqlite3.Connection, source: str, target: str) -> str:
 def undo_merge(conn: sqlite3.Connection, merge_id, now: Optional[str] = None) -> str:
     """Отменяет слияние: тема возвращается с тем, что с тех пор осталось на месте. Перенесённое
     или переименованное позже не трогаем."""
-    row = conn.execute("SELECT * FROM topic_merges WHERE id = ? AND undone_at IS NULL", (merge_id,)).fetchone()
-    if row is None:
-        raise ValueError("это слияние уже отменено или его не было")
-    moved = json.loads(row["moved"])
-    old, into = moved["topic"], get_topic(conn, moved["into"])
-    if into is None:
-        raise ValueError(f"тему, в которую влили «{old['name']}», с тех пор тоже слили — сначала верни её")
-    holder = find_topic(conn, old["name"])
-    if holder is not None and holder["id"] != into["id"]:
-        raise ValueError(f"имя «{old['name']}» уже у темы «{holder['name']}»")
-    # Номер удалённой темы SQLite мог отдать новой: тогда тема возвращается под новым номером.
-    free = get_topic(conn, old["id"]) is None
-    tid = conn.execute("INSERT INTO topics (id, name, kind, created_at) VALUES (?, ?, ?, ?)",
-                       (old["id"] if free else None, old["name"], old["kind"], old["created_at"])).lastrowid
-    for sql, items in (
-            ("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ? AND alias = ?", moved["aliases"]),
-            ("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id = ?", moved["parts"]),
-            ("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ? AND project_key = ?", moved["folders"])):
-        conn.executemany(sql, [(tid, into["id"], x) for x in items])
-    add_alias(conn, tid, old["name"])
-    prefix = f"{old['name']}: "
-    named = set(moved["named"])
-    for fact_id in moved["facts"]:
-        f = get_fact(conn, fact_id)
-        if f is None or f["topic_id"] != into["id"]:
-            continue
-        text = f["text"][len(prefix):] if fact_id in named and f["text"].startswith(prefix) else f["text"]
-        conn.execute("UPDATE facts SET topic_id = ?, text = ? WHERE id = ?", (tid, text, fact_id))
-        reindex_fact(conn, fact_id)
-    if moved["into_parent"] == old["id"] and into["parent_id"] == old["parent_id"]:
-        conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (tid, into["id"]))
-    parent = old["parent_id"]
-    # Дерево могли перестроить: родителя, которого нет или который сам теперь под этой темой, не ставим.
-    if parent is not None and get_topic(conn, parent) is not None and parent not in subtree_ids(conn, tid):
-        conn.execute("UPDATE topics SET parent_id = ? WHERE id = ?", (parent, tid))
-    conn.execute("UPDATE topic_merges SET undone_at = ? WHERE id = ?", (now or now_iso(), merge_id))
-    conn.commit()
+    with writing(conn):
+        row = conn.execute("SELECT * FROM topic_merges WHERE id = ? AND undone_at IS NULL", (merge_id,)).fetchone()
+        if row is None:
+            raise ValueError("это слияние уже отменено или его не было")
+        moved = json.loads(row["moved"])
+        old, into = moved["topic"], get_topic(conn, moved["into"])
+        if into is None:
+            raise ValueError(f"тему, в которую влили «{old['name']}», с тех пор тоже слили — сначала верни её")
+        holder = find_topic(conn, old["name"])
+        if holder is not None and holder["id"] != into["id"]:
+            raise ValueError(f"имя «{old['name']}» уже у темы «{holder['name']}»")
+        if normalize(into["name"]) in moved["aliases"]:
+            raise ValueError(f"тема, в которую влили «{old['name']}», теперь сама так называется — сначала переименуй её")
+        tid = old["id"]
+        if get_topic(conn, tid) is not None:  # номер успел занять процесс со старым кодом
+            tid = new_topic_id(conn)
+        conn.execute("INSERT INTO topics (id, name, kind, created_at) VALUES (?, ?, ?, ?)",
+                     (tid, old["name"], old["kind"], old["created_at"]))
+        for sql, items in (
+                ("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ? AND alias = ?", moved["aliases"]),
+                ("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id = ?", moved["parts"]),
+                ("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ? AND project_key = ?", moved["folders"])):
+            conn.executemany(sql, [(tid, into["id"], x) for x in items])
+        add_alias(conn, tid, old["name"])
+        prefix, named = f"{old['name']}: ", set(moved["named"])
+        for fact_id in moved["facts"]:
+            f = get_fact(conn, fact_id)
+            if f is None or f["topic_id"] != into["id"]:
+                continue
+            text = f["text"][len(prefix):] if fact_id in named and f["text"].startswith(prefix) else f["text"]
+            conn.execute("UPDATE facts SET topic_id = ?, text = ? WHERE id = ?", (tid, text, fact_id))
+            reindex_fact(conn, fact_id)
+        # Приёмник возвращается под прежнего родителя, только если его с тех пор не перевесили.
+        if moved["inside"] is not None and into["parent_id"] == old["parent_id"]:
+            _hang(conn, into["id"], tid if moved["inside"] == old["id"] else moved["inside"])
+        _hang(conn, tid, old["parent_id"])
+        conn.execute("UPDATE topic_merges SET undone_at = ? WHERE id = ?", (now or now_iso(), merge_id))
     return f"«{old['name']}» снова отдельная тема"
 
 

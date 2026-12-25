@@ -90,7 +90,10 @@ export type Digest = {
 // «Разбор старого» (brain/review.py).
 export type ReviewAction = "done" | "outdated" | "keep";
 export type ReviewGroup = { topic: string; parent: string | null; facts: (Fact & { silent_days: number })[] };
-export type ReviewMerges = { into: string; items: { topic: string; reason: "same" | "small"; facts: number; last: string }[] };
+export type TopicRef = { id: number; name: string };
+// Ответ действия: он же возвращается на сервер, чтобы отменить ровно это.
+export type ReviewDone = { changed: number[]; action: ReviewAction; at: string; before: Record<string, string> };
+export type ReviewMerges = { id: number; into: string; items: { id: number; topic: string; reason: "same" | "small"; facts: number; last: string }[] };
 export type Review = {
   stale_days: number; facts_total: number; merges_total: number; groups: ReviewGroup[]; merges: ReviewMerges[];
 };
@@ -205,10 +208,11 @@ export const api = {
   moveFact: (id: number, topic: string) => post<Edit>(`/api/facts/${id}/move`, { topic }),
   digest: (kind: string, date: string) => request<Digest>(`/api/digest?${new URLSearchParams({ kind, ...(date && { date }) })}`),
   review: () => request<Review>("/api/review"),
-  reviewFacts: (ids: number[], action: ReviewAction | "undo") => post<{ changed: number[] }>("/api/review/facts", { ids, action }),
-  reviewMerge: (topics: string[], into: string) => post<{ merges: number[]; into: string }>("/api/review/merge", { topics, into }),
+  reviewFacts: (ids: number[], action: ReviewAction) => post<ReviewDone>("/api/review/facts", { ids, action }),
+  reviewUndo: (done: ReviewDone) => post<{ changed: number[] }>("/api/review/undo", done),
+  reviewMerge: (topics: TopicRef[], into: TopicRef) => post<{ merges: number[]; into: string }>("/api/review/merge", { topics, into }),
   reviewUnmerge: (ids: number[]) => post<{ ok: boolean }>("/api/review/unmerge", { ids }),
-  reviewSkip: (topics: string[], into: string) => post<{ ok: boolean }>("/api/review/skip", { topics, into }),
+  reviewSkip: (topics: TopicRef[], into: TopicRef, on = true) => post<{ ok: boolean }>("/api/review/skip", { topics, into, on }),
   folders: () => request<{ items: FreeFolder[] }>("/api/folders"),
   linkFolder: (key: string, topic: string | null) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { topic }),
   resetFolder: (key: string) => post<Edit>(`/api/folders/${encodeURIComponent(key)}`, { reset: true }),

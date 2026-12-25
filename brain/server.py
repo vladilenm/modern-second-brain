@@ -268,9 +268,10 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/review":
             return review.state(conn, self.app.cfg)
         actions = {"/api/review/facts": lambda b: review.apply(conn, b.get("ids"), b.get("action")),
+                   "/api/review/undo": lambda b: review.undo(conn, b),
                    "/api/review/merge": lambda b: review.merge(conn, b.get("topics"), b.get("into")),
                    "/api/review/unmerge": lambda b: review.unmerge(conn, b.get("ids")),
-                   "/api/review/skip": lambda b: review.skip(conn, b.get("topics"), b.get("into"))}
+                   "/api/review/skip": lambda b: review.skip(conn, b.get("topics"), b.get("into"), b.get("on") is not False)}
         if method != "POST" or path not in actions:
             raise ApiError(404, "Нет такого адреса")
         return actions[path](self.read_json())

@@ -313,6 +313,7 @@ def finish(payload: dict, start_sync: Optional[Callable] = None, spawn: Optional
     chosen = payload.get("sources") or {}
     if not isinstance(chosen, dict) or any(name not in connectors.ALL for name in chosen):
         raise ValueError("sources — объект {источник: true|false} из известных источников.")
+    first_run = needed()
     _begin()
     config.save_sources({name: {"enabled": bool(on)} for name, on in chosen.items()})
     problem = None
@@ -324,7 +325,7 @@ def finish(payload: dict, start_sync: Optional[Callable] = None, spawn: Optional
     except RuntimeError as exc:
         problem = str(exc)  # остальное работает: синхронизацию запустим отдельным процессом
     raw = config.read_raw()
-    if raw.get("setup", {}).get("done") is not True:
+    if first_run:
         raw.setdefault("knowledge", {}).setdefault("enabled", True)
     raw["setup"] = {"done": True}
     config.write_raw(raw)

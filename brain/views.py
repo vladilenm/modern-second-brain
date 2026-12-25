@@ -45,8 +45,8 @@ def attention(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = Non
     """Открытые задачи и договорённости — так же, как на странице open_items, и свежие приоритеты."""
     stale_days = int(cfg["knowledge"]["stale_days"])
     rows = pages.open_sorted(pages._facts(conn, "f.status = 'active' AND f.type IN ('task', 'agreement')"))
-    priorities = [f for f in pages._facts(conn, "f.status = 'active' AND f.type = 'priority'")
-                  if not pages.is_stale(f, now, stale_days)]
+    quiet = pages._facts(conn, "f.status = 'active' AND f.type = 'priority'")
+    priorities = [f for f in quiet if not pages.is_stale(f, now, stale_days)]
 
     def to_json(items) -> List[dict]:
         return [fact_json(conn, f, now) for f in items]
@@ -54,7 +54,8 @@ def attention(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = Non
     return {
         "overdue": to_json(f for f in rows if pages.overdue_days(f, now)),
         "open": to_json(f for f in rows if not pages.overdue_days(f, now) and not pages.is_stale(f, now, stale_days)),
-        "stale": to_json(f for f in rows if pages.is_stale(f, now, stale_days)),
+        # Вместе с приоритетами — столько же, сколько на странице «Разобрать старое».
+        "stale": to_json(f for f in rows + quiet if pages.is_stale(f, now, stale_days)),
         "priorities": to_json(priorities),
     }
 

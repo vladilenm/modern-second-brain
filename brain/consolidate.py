@@ -152,15 +152,16 @@ def run(conn: sqlite3.Connection, cfg: dict, log: Callable[[str], None] = print)
     order = sorted(groups, key=lambda tid: groups[tid][0]["valid_from"])[: int(knowledge["consolidate_limit"])]
     done = failed = 0
     for root_id in order:
-        topic = facts.get_topic(conn, root_id)
-        if topic is None:
-            continue  # пока сводили другие темы, эту влили в другую: кандидаты дождутся следующего прогона
-        family = facts.subtree_ids(conn, root_id)
-        names = {r["id"]: r["name"] for r in conn.execute(
-            f"SELECT id, name FROM topics WHERE id IN ({', '.join('?' * len(family))})", family)}
         candidates = groups[root_id]
         for start in range(0, len(candidates), size):
             chunk = candidates[start:start + size]
+            # Дерево читаем перед каждой пачкой: пока модель думала над прошлой, темы могли слить в панели.
+            topic = facts.get_topic(conn, root_id)
+            if topic is None:
+                break  # влили в другую: оставшиеся кандидаты дождутся следующего прогона, уже в новой теме
+            family = facts.subtree_ids(conn, root_id)
+            names = {r["id"]: r["name"] for r in conn.execute(
+                f"SELECT id, name FROM topics WHERE id IN ({', '.join('?' * len(family))})", family)}
             active = conn.execute(
                 f"""SELECT * FROM facts WHERE topic_id IN ({', '.join('?' * len(family))}) AND status = 'active'
                     ORDER BY last_mentioned_at DESC LIMIT ?""", (*family, MAX_FACTS_IN_PROMPT)).fetchall()

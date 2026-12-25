@@ -108,13 +108,13 @@ export function ReviewPage({ notify }: { notify: (t: ToastState) => void }) {
 
   // Действие → свежий список → уведомление с «Вернуть». Действия идут по очереди: «Вернуть» из уведомления можно
   // нажать, пока выполняется другое. Не получилось — прошлая плашка «Вернуть» остаётся.
-  const run = (action: () => Promise<ToastState>, undoing = false) => {
+  const run = (action: () => Promise<ToastState>) => {
     queue.current = queue.current.then(async () => {
       setBusy(true);
       let toast: ToastState;
       try {
         toast = await action();
-        if (toast.action || undoing) setLast(toast.action ? toast : null);
+        if (toast.action) setLast(toast);
       } catch (e) {
         toast = { text: `Не получилось: ${message(e)}` };
       }
@@ -123,14 +123,20 @@ export function ReviewPage({ notify }: { notify: (t: ToastState) => void }) {
       notify(toast);
     });
   };
-  const back = (undo: () => Promise<string | void>): ToastState["action"] => ({
-    label: "Вернуть", run: () => run(async () => ({ text: (await undo()) || "Вернул как было" }), true),
-  });
+  const back = (undo: () => Promise<string | void>): ToastState["action"] => {
+    const action = { label: "Вернуть", run: () => run(async () => {
+      const text = (await undo()) || "Вернул как было";
+      setLast((now) => (now?.action === action ? null : now)); // плашка более нового действия остаётся
+      return { text };
+    }) };
+    return action;
+  };
   const act: Act = (ids, action) => run(async () => {
     const done = await api.reviewFacts(ids, action);
     if (!done.changed.length) return { text: "Эти пункты уже кто-то изменил — список обновлён" };
+    const passed = ids.length - done.changed.length;
     return {
-      text: `${words(done.changed.length, ITEMS)}: ${ACTIONS.find((a) => a.action === action)?.done}`,
+      text: `${words(done.changed.length, ITEMS)}: ${ACTIONS.find((a) => a.action === action)?.done}${passed ? `. Пропущено ${passed}: изменились или снова в работе` : ""}`,
       action: back(async () => {
         const { changed } = await api.reviewUndo(done);
         const lost = done.changed.length - changed.length;

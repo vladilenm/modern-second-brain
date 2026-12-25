@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _pin_security  # noqa: F401,E402 — BRAIN_SECURITY не указывает на настоящую связку ключей
 from test_views import fresh_db, record  # noqa: E402
-from brain import digest, facts, summarize  # noqa: E402
+from brain import digest, facts, review, summarize  # noqa: E402
 
 MSK = timezone(timedelta(hours=3))
 NOW = datetime(2026, 11, 27, 6, 0, tzinfo=timezone.utc)   # пятница, 9 утра по Москве
@@ -85,6 +85,28 @@ class BuildTests(DigestCase):
         facts.change_status(self.conn, old, "replaced", replaced_by=new, closed_at="2026-11-26T12:00:00Z")
         self.assertEqual([i["text"] for i in self.build()["topics"][0]["items"]], ["Цена 990 ₽"])
 
+    def test_was_is_what_it_was_before_the_period(self):
+        ids = [self.fact("Цена 100", "2026-11-01T10:00:00Z"), self.fact("Цена 200", "2026-11-26T08:00:00Z"),
+               self.fact("Цена 300", "2026-11-26T12:00:00Z"), self.fact("Имя А", "2026-11-26T08:00:00Z"),
+               self.fact("Имя Б", "2026-11-26T12:00:00Z")]
+        for old, new in ((0, 1), (1, 2), (3, 4)):
+            facts.change_status(self.conn, ids[old], "replaced", replaced_by=ids[new], closed_at="2026-11-26T12:00:00Z")
+        self.assertEqual({(i["text"], i["kind"], i["was"]) for i in self.build()["topics"][0]["items"]},
+                         {("Цена 300", "changed", "Цена 100"), ("Имя Б", "state", None)})
+
+    def test_old_tasks_closed_in_review_do_not_lead(self):
+        for i in range(9):
+            self.fact(f"Старьё {i}", "2026-10-01T10:00:00Z", "task", topic=facts.get_or_create_topic(self.conn, "Архив", "project"))
+        review.apply(self.conn, [r[0] for r in self.conn.execute("SELECT id FROM facts")], "done", Y)
+        self.fact("Цена 990 ₽")
+        d = self.build()
+        self.assertEqual([(t["name"], len(t["items"]), t["more"]) for t in d["topics"]], [("Клуб", 1, 0), ("Архив", 2, 7)])
+
+    def test_impossible_dates_are_explained(self):
+        for day in ("0001-01-01", "9999-12-31", 5):
+            with self.assertRaisesRegex(ValueError, "date"):
+                self.build(day=day)
+
     def test_past_period_keeps_what_was_closed_later(self):
         task = self.fact("Снять урок", "2026-11-10T10:00:00Z", "task")
         facts.change_status(self.conn, task, "done", closed_at=Y)
@@ -134,17 +156,38 @@ class WriteTests(DigestCase):
         self.assertEqual(self.build()["text"], "Главное — цена.")
         self.assertEqual(self.write()[1].call_count, 0)
 
-    def test_failure_is_retried_three_times_and_never_raises(self):
+    def test_bad_answers_are_retried_three_times_an_hour_apart(self):
         self.fact("Цена 990 ₽")
-        for _ in range(3):
-            self.assertEqual(self.write(RuntimeError("HTTP 500"))[0], 0)
-        self.assertEqual(self.write()[1].call_count, 0)
+        later = lambda minutes: NOW + timedelta(minutes=minutes)
+        self.assertEqual(self.write('{"text": ""}')[1].call_count, 1)
+        self.assertEqual(self.write(now=later(15))[1].call_count, 0)
+        for hour in (1, 2):
+            self.assertEqual(self.write("не JSON", now=later(61 * hour))[1].call_count, 1)
+        self.assertEqual(self.write(now=later(61 * 3))[1].call_count, 0)
         self.assertIsNone(self.build()["text"])
+
+    def test_no_network_does_not_use_up_tries(self):
+        self.fact("Цена 990 ₽")
+        for hour in range(5):
+            self.assertEqual(self.write(OSError("нет сети"), now=NOW + timedelta(minutes=61 * hour))[0], 0)
+        self.assertEqual(self.write('{"text": "Готово"}', now=NOW + timedelta(minutes=61 * 5))[0], 1)
+
+    def test_waits_for_yesterday_to_be_processed_but_not_forever(self):
+        self.fact("Цена 990 ₽")
+        rid = record(self.conn, "late", Y)
+        early, noon = NOW.replace(hour=3), NOW.replace(hour=9)   # 6 и 12 часов по Москве
+        self.assertEqual(self.write(now=early)[1].call_count, 0)
+        self.conn.execute("UPDATE records SET summarized_hash = content_hash WHERE id = ?", (rid,))
+        self.conn.execute("""INSERT INTO fact_candidates (record_id, topic, topic_kind, type, text, valid_from)
+                             VALUES (?, 'Клуб', 'project', 'state', 'Ещё не сведено', ?)""", (rid, Y))
+        self.conn.commit()
+        self.assertEqual(self.write(now=early)[1].call_count, 0)
+        self.assertEqual(self.write('{"text": "Готово"}', now=noon)[0], 1)
 
     def test_success_after_failure(self):
         self.fact("Цена 990 ₽")
         self.write("не json")
-        self.assertEqual(self.write('{"text": "Цена."}')[0], 1)
+        self.assertEqual(self.write('{"text": "Цена."}', now=NOW + timedelta(hours=2))[0], 1)
 
     def test_not_at_night_not_without_model_not_when_off(self):
         self.fact("Цена 990 ₽")

@@ -87,7 +87,7 @@ export function HomePage({ sync, query, how, onHow, notify, openRecord }: {
         <>
           <SearchHero home={home} query={query} onOpen={openRecord} />
           <StatStrip home={home} tab={tab} onTab={setTab} onWeek={toChanges} />
-          <DigestTeaser />
+          <DigestTeaser version={sync?.finished_at ?? ""} />
           <div className="section rise">
             <div className="sec-head"><h2>Сейчас</h2></div>
             <div className="grid cols-2-1">

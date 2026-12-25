@@ -310,7 +310,8 @@ class Handler(BaseHTTPRequestHandler):
     def api_review(self, conn: sqlite3.Connection, method: str, path: str) -> dict:
         if method == "GET" and path == "/api/review":
             return review.state(conn, self.app.cfg)
-        actions = {"/api/review/facts": lambda b: review.apply(conn, b.get("ids"), b.get("action")),
+        actions = {"/api/review/facts": lambda b: review.apply(
+                       conn, b.get("ids"), b.get("action"), stale_days=int(self.app.cfg["knowledge"]["stale_days"])),
                    "/api/review/undo": lambda b: review.undo(conn, b),
                    "/api/review/merge": lambda b: review.merge(conn, b.get("topics"), b.get("into")),
                    "/api/review/unmerge": lambda b: review.unmerge(conn, b.get("ids")),

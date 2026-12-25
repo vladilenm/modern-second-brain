@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import facts, folders, pages, summarize, topic_views
-from .timeutil import now_iso
+from .timeutil import age_days, parse
 
 KINDS = ("day", "week")
 ISO = "%Y-%m-%dT%H:%M:%SZ"
@@ -20,7 +21,9 @@ ITEMS = {"day": 4, "week": 6}
 PER_PART = 2         # от одной части темы — не больше стольких строк, пока есть что показать из других
 STATES = 2           # справочных строк («стало известно») на тему: они интересны, но дел не двигают
 SOON_DAYS = {"day": 7, "week": 14}
-TRIES = 3
+TRIES = 3            # негодных ответов модели на один абзац; сбой связи попыткой не считается
+RETRY_MINUTES = 60   # sync идёт каждые 15 минут, а сеть или провайдер могут лежать дольше
+WAIT_UNTIL = 12      # до полудня ждём, пока записи периода пересказаны и сведены; потом пишем по тому, что есть
 # Порядок строк внутри темы: сначала то, что меняет дела.
 ORDER = ("decision", "done", "changed", "priority", "agreement", "task", "state", "idea")
 WEIGHT = {"decision": 5, "done": 4, "changed": 3, "priority": 3, "agreement": 3, "task": 2, "state": 1, "idea": 1}
@@ -50,8 +53,9 @@ def period(kind: str, day: Optional[str], now: Optional[datetime] = None,
     today = _local(now, tz).date()
     if day:
         try:
-            chosen = date.fromisoformat(day)
-        except ValueError:
+            chosen = date.fromisoformat(str(day))
+            chosen - timedelta(days=8), chosen + timedelta(days=8)  # соседние периоды тоже должны существовать
+        except (ValueError, OverflowError):
             raise ValueError("date: дата в виде ГГГГ-ММ-ДД")
         if chosen > today:
             raise ValueError("date: этот день ещё не наступил")
@@ -83,21 +87,35 @@ def title(kind: str, first: date, last: date, today: date) -> str:
     return f"Неделя {first.day if first.month == last.month else _day(first)} – {_day(last)}"
 
 
-def _events(conn: sqlite3.Connection, since: str, until: str) -> List[dict]:
+def _events(conn: sqlite3.Connection, since: str, until: str, stale_days: int) -> List[dict]:
     """Что произошло с фактами за период: появились, выполнены, заменили прежние."""
     out = []
-    old = {r["replaced_by"]: r["text"] for r in conn.execute(
-        "SELECT replaced_by, text FROM facts WHERE status = 'replaced' AND replaced_by IS NOT NULL ORDER BY valid_from")}
-    for f in pages._facts(conn, "f.status = 'done' AND f.closed_at >= ? AND f.closed_at < ?", (since, until)):
-        out.append({"kind": "done", "f": f, "was": None, "at": f["closed_at"]})
+    old = {r["replaced_by"]: r for r in conn.execute("""SELECT id, replaced_by, text, valid_from FROM facts
+                                                        WHERE status = 'replaced' AND replaced_by IS NOT NULL
+                                                        ORDER BY valid_from""")}
+
+    def before(fact_id: int) -> Optional[str]:
+        """Что было к началу периода: промежуточные замены внутри него пропускаем."""
+        prev, seen = old.get(fact_id), set()
+        while prev is not None and prev["valid_from"] >= since and prev["id"] not in seen:
+            seen.add(prev["id"])
+            prev = old.get(prev["id"])
+        return prev["text"] if prev is not None and prev["id"] not in seen else None
+
+    done = pages._facts(conn, "f.status = 'done' AND f.closed_at >= ? AND f.closed_at < ?", (since, until))
+    at_once = Counter(f["closed_at"] for f in done)
+    for f in done:
+        out.append({"kind": "done", "f": f, "was": None, "at": f["closed_at"],
+                    # Залежавшееся, закрытое пачкой в «Разобрать старое», — уборка, а не дела этого периода.
+                    "old": at_once[f["closed_at"]] > 1 and age_days(f["last_mentioned_at"], parse(f["closed_at"])) > stale_days})
     for f in pages._facts(conn, "f.status NOT IN ('wrong', 'dropped') AND f.valid_from >= ? AND f.valid_from < ?",
                           (since, until)):
         # Закрытое или заменённое за тот же период — промежуточное: остаётся итог. Закрытое позже тогда было новостью.
         if f["status"] != "active" and (f["closed_at"] or "") < until:
             continue
-        was = old.get(f["id"])
+        was = before(f["id"])
         kind = "changed" if was and f["type"] == "state" else f["type"]
-        out.append({"kind": kind, "f": f, "was": was, "at": f["valid_from"]})
+        out.append({"kind": kind, "f": f, "was": was, "at": f["valid_from"], "old": False})
     return out
 
 
@@ -110,7 +128,7 @@ def _item(e: dict, top: str) -> dict:
 
 def _pick(events: List[dict], limit: int) -> List[dict]:
     """Строки темы: по порядку важности, но не всё из одной части и не одни справочные."""
-    quiet = [e for e in events if e["kind"] == "state"][STATES:]
+    quiet = [e for e in events if e["kind"] == "state" or e["old"]][STATES:]
     pool = [e for e in events if e not in quiet]
     first, rest, seen = [], [], {}
     for e in pool:
@@ -121,12 +139,14 @@ def _pick(events: List[dict], limit: int) -> List[dict]:
     return sorted(shown, key=pool.index)
 
 
-def _topics(conn: sqlite3.Connection, kind: str, since: str, until: str) -> List[dict]:
+def _topics(conn: sqlite3.Connection, kind: str, since: str, until: str, stale_days: int) -> List[dict]:
     tops = folders.roots(conn)
     names = dict(conn.execute("SELECT id, name FROM topics").fetchall())
     groups: Dict[str, dict] = {}
-    for e in _events(conn, since, until):
-        name = names[tops[e["f"]["topic_id"]]]
+    for e in _events(conn, since, until, stale_days):
+        name = names.get(tops.get(e["f"]["topic_id"]))
+        if name is None:
+            continue  # тему завели, пока мы считали: попадёт в следующую сборку
         groups.setdefault(name, {"events": [], "records": 0})["events"].append(e)
     by_record = topic_views.record_topics(conn)
     for (rid,) in conn.execute("SELECT id FROM records WHERE updated_at >= ? AND updated_at < ?", (since, until)):
@@ -136,10 +156,10 @@ def _topics(conn: sqlite3.Connection, kind: str, since: str, until: str) -> List
     out = []
     for name, g in groups.items():
         events = sorted(g["events"], key=lambda e: e["at"], reverse=True)
-        events.sort(key=lambda e: ORDER.index(e["kind"]))
+        events.sort(key=lambda e: (e["old"], ORDER.index(e["kind"])))
         shown = _pick(events, ITEMS[kind])
         out.append({"name": name, "records": g["records"], "items": [_item(e, name) for e in shown],
-                    "more": len(events) - len(shown), "weight": sum(WEIGHT[e["kind"]] for e in events)})
+                    "more": len(events) - len(shown), "weight": sum(0 if e["old"] else WEIGHT[e["kind"]] for e in events)})
     out.sort(key=lambda t: (-t["weight"], -t["records"], t["name"]))
     for t in out:
         del t["weight"]
@@ -165,10 +185,10 @@ def build(conn: sqlite3.Connection, cfg: dict, kind: str = "day", day: Optional[
     first, last = period(kind, day, now, tz)
     today = _local(now, tz).date()
     since, until = _bounds(first, last, tz)
-    topics = _topics(conn, kind, since, until)
     fresh = last >= today - timedelta(days=1)
     step = timedelta(days=1 if kind == "day" else 7)
     stale_days = int(cfg["knowledge"]["stale_days"])
+    topics = _topics(conn, kind, since, until, stale_days)
     open_ = pages._facts(conn, "f.status = 'active' AND f.type IN ('task', 'agreement', 'priority')") if fresh else []
     row = conn.execute("SELECT text FROM digests WHERE kind = ? AND start = ?", (kind, first.isoformat())).fetchone()
     return {
@@ -217,6 +237,15 @@ def markdown(d: dict, ids: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _unfinished(conn: sqlite3.Connection, since: str, until: str) -> bool:
+    """Есть ли за период записи, которые ещё не пересказаны, или факты, которые ещё не сведены."""
+    span = (since, until)
+    return bool(conn.execute("SELECT 1 FROM fact_candidates WHERE status = 'pending' AND valid_from >= ? AND valid_from < ? "
+                             "LIMIT 1", span).fetchone()
+                or conn.execute(f"SELECT 1 FROM records WHERE {summarize.PENDING} AND updated_at >= ? AND updated_at < ? "
+                                "LIMIT 1", span).fetchone())
+
+
 def write_due(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = None, tz: Optional[tzinfo] = None,
               log: Callable[[str], None] = print) -> int:
     """Абзац «Главное» для вчерашнего дня и последней закончившейся недели, если его ещё нет. Вызывает sync."""
@@ -230,28 +259,33 @@ def write_due(conn: sqlite3.Connection, cfg: dict, now: Optional[datetime] = Non
     last_sunday = local.date() - timedelta(days=local.weekday() + 1)
     written = 0
     for kind, day in (("day", yesterday), ("week", last_sunday)):
-        first, _ = period(kind, day.isoformat(), now, tz)
-        row = conn.execute("SELECT text, tries FROM digests WHERE kind = ? AND start = ?",
+        first, last = period(kind, day.isoformat(), now, tz)
+        row = conn.execute("SELECT text, tries, created_at FROM digests WHERE kind = ? AND start = ?",
                            (kind, first.isoformat())).fetchone()
         if row and (row["text"] or row["tries"] >= TRIES):
             continue
-        d = build(conn, cfg, kind, day.isoformat(), now, tz)
-        if not d["topics"]:
+        if row and local - parse(row["created_at"]) < timedelta(minutes=RETRY_MINUTES):
             continue
-        text = error = None
+        if local.hour < WAIT_UNTIL and _unfinished(conn, *_bounds(first, last, tz)):
+            continue
+        text, error, answered = None, None, 0
         try:
+            d = build(conn, cfg, kind, day.isoformat(), now, tz)
+            if not d["topics"]:
+                continue
             answer = summarize.chat(cfg["llm"], SYSTEM.format(period="за вчера" if kind == "day" else "за неделю"),
                                     markdown(d))
+            answered = 1
             text = " ".join(str(summarize.extract_json(answer).get("text") or "").split())
             if not text:
                 raise ValueError("модель вернула пустой текст")
         except Exception as exc:  # noqa: BLE001 — сводка полезна и без абзаца, а синхронизация важнее
             text, error = None, str(exc)[:500]
-            log(f"сводка «{d['title']}»: абзац не написан: {error}")
-        conn.execute("""INSERT INTO digests (kind, start, text, error, tries, created_at) VALUES (?, ?, ?, ?, 1, ?)
-                        ON CONFLICT(kind, start) DO UPDATE SET text = excluded.text, error = excluded.error,
-                            tries = tries + 1, created_at = excluded.created_at""",
-                     (kind, first.isoformat(), text, error, now_iso()))
+            log(f"сводка с {first.isoformat()}: абзац не написан: {error}")
+        conn.execute("""INSERT INTO digests (kind, start, text, error, tries, created_at) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(kind, start) DO UPDATE SET text = COALESCE(excluded.text, digests.text), error = excluded.error,
+                            tries = tries + excluded.tries, created_at = excluded.created_at""",
+                     (kind, first.isoformat(), text, error, answered, local.astimezone(timezone.utc).strftime(ISO)))
         conn.commit()
         written += text is not None
     return written

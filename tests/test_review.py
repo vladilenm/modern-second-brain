@@ -92,6 +92,13 @@ class StaleFactsTests(ReviewCase):
         self.assertEqual([review.undo(self.conn, x)["changed"] for x in (kept, closed)], [[], []])
         self.assertEqual((self.status(a), self.status(b)), ("done", "done"))
 
+    def test_mass_action_skips_what_came_back_to_life(self):
+        a, b, c = (self.fact(self.club, t) for t in ("Настроить оплату", "Снять урок", "Собрать отзывы"))
+        self.conn.execute("UPDATE facts SET last_mentioned_at = ? WHERE id IN (?, ?)", (FRESH, b, c))
+        self.conn.commit()
+        self.assertEqual(review.apply(self.conn, [a, b], "outdated", TODAY, stale_days=14)["changed"], [a])
+        self.assertEqual(review.apply(self.conn, [c], "done", TODAY, stale_days=14)["changed"], [c])
+
     def test_future_due_is_not_old(self):
         a = self.fact(self.club, "Сдать декларацию", due="2027-04-30")
         self.assertEqual(self.state()["groups"], [])
@@ -344,6 +351,27 @@ class MergeDuringSyncTests(ReviewCase):
             self.assertEqual(consolidate.pending_count(self.conn), left)
         found = {(f["text"], f["topic_name"]) for f in pages._facts(self.conn, "1")}
         self.assertEqual(found, {("Скидка 20%", "Клуб"), ("Архив переехал", "Прочее")})
+        other.close()
+
+    def test_next_batch_sees_the_tree_as_it_is_now(self):
+        self.cfg["llm"].update(base_url="http://x", model="m")
+        self.cfg["knowledge"]["batch_size"] = 1
+        self.topic("Бизнес")
+        self.fact(self.club, "Цена 990 ₽", FRESH, "state")
+        self.candidate("Клуб", "Скидка 20%"), self.candidate("Клуб", "Цена 990 ₽")
+        other, asked = db.connect(self.cfg["db_path"]), []
+
+        def answer(llm, system, user):
+            asked.append(user)
+            if len(asked) == 1:
+                facts.merge(other, "Клуб", "Бизнес")
+            return '{"ops": [{"candidate": 1, "op": "add"}]}'
+
+        with mock.patch.object(summarize, "chat", side_effect=answer):
+            consolidate.run(self.conn, self.cfg, log=lambda _: None)
+            self.assertEqual((len(asked), consolidate.pending_count(self.conn)), (1, 1))
+            consolidate.run(self.conn, self.cfg, log=lambda _: None)
+        self.assertIn("Цена 990 ₽", asked[1].split("Кандидаты")[0])
         other.close()
 
 

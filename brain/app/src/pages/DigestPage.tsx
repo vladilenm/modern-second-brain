@@ -127,9 +127,9 @@ export function DigestPage({ state }: { state: DigestState }) {
 }
 
 // Плашка на «Сегодня»: вчерашний абзац «Главное», а без него — о чём сводка.
-export function DigestTeaser() {
+export function DigestTeaser({ version }: { version: string }) {
   const [data, setData] = useState<Digest | null>(null);
-  useEffect(() => { api.digest("day", "").then(setData).catch(() => undefined); }, []);
+  useEffect(() => { api.digest("day", "").then(setData).catch(() => undefined); }, [version]);
   if (!data || data.topics.length === 0) return null;
   return (
     <a className="dg-teaser glass rise" id="dg-teaser" href="#digest">

@@ -169,6 +169,17 @@ try {
   await page.locator("#rv-last button").click(); // уведомление погасло, а вернуть всё ещё можно
   await promo.waitFor();
   assert.equal(await promo.locator(".rv-row").count(), 2);
+  await promo.locator('.rv-row [data-act="outdated"]').first().click();
+  await page.locator(".toast", { hasText: "1 пункт: ушло в устаревшее" }).waitFor();
+  await page.route("**/api/review/facts", async (route) => { await new Promise((ok) => setTimeout(ok, 700)); await route.continue(); });
+  await promo.locator('.rv-row [data-act="keep"]').first().click();
+  await page.locator(".toast button").click();
+  await page.locator(".toast", { hasText: "Вернул как было" }).waitFor();
+  assert.match(await page.locator("#rv-last").innerText(), /осталось в работе/);
+  await page.unroute("**/api/review/facts");
+  await page.locator("#rv-last button").click();
+  await page.locator("#rv-last").waitFor({ state: "detached" });
+  assert.equal(await promo.locator(".rv-row").count(), 2);
   await page.locator('[data-merge="Осенняя акция"] [data-act="merge"]').click();
   await page.locator(".toast", { hasText: "«Осенняя акция» влита в «Клуб»" }).waitFor();
   assert.match(await page.locator('[data-topic="Клуб"]').innerText(), /Осенняя акция: Собрать отзывы/);

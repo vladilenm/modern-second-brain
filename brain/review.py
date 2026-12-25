@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Set
 
 from . import facts, pages
 from .db import writing
-from .timeutil import age_days, now_iso
+from .timeutil import age_days, now_iso, parse
 from .views import fact_json
 
 ACTIONS = ("done", "outdated", "keep")
@@ -122,9 +122,9 @@ def _ids(raw) -> List[int]:
     return list(dict.fromkeys(raw))
 
 
-def apply(conn: sqlite3.Connection, ids, action: str, now: Optional[str] = None) -> dict:
+def apply(conn: sqlite3.Connection, ids, action: str, now: Optional[str] = None, stale_days: int = 0) -> dict:
     """Одно действие сразу над несколькими фактами. Что успел изменить кто-то другой (синхронизация, другая
-    вкладка) — пропускаем. Ответ целиком возвращается в undo: по нему видно, что именно отменять."""
+    вкладка) — пропускаем; «Устарело» и «Оставить» — ещё и то, о чём с тех пор появились свежие записи. Ответ целиком возвращается в undo: по нему видно, что именно отменять."""
     if action not in ACTIONS:
         raise ValueError("action: одно из " + ", ".join(ACTIONS))
     ids, now, changed, before = _ids(ids), now or now_iso(), [], {}
@@ -132,6 +132,8 @@ def apply(conn: sqlite3.Connection, ids, action: str, now: Optional[str] = None)
         for fact_id in ids:
             f = facts.get_fact(conn, fact_id)
             if f is None or f["status"] != "active":
+                continue
+            if stale_days and action != "done" and not pages.is_stale(f, parse(now), stale_days):
                 continue
             if action == "keep":
                 if f["checked_at"]:

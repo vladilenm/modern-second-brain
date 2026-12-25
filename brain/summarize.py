@@ -11,7 +11,7 @@ import re
 import sqlite3
 import urllib.error
 import urllib.request
-from typing import Callable, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from . import connectors, db, facts, llm_settings, projects
 from .timeutil import age_days, now_iso
@@ -249,11 +249,15 @@ def skip_short(conn: sqlite3.Connection, min_chars: int) -> int:
         f"SELECT id FROM records WHERE {PENDING} AND length(body) < ?", (min_chars,))])
 
 
+def disabled_sources(cfg: dict) -> List[str]:
+    """Источники с summarize: false: их записи модели не отдаём — ни на пересказ, ни в «Спросить»."""
+    return [c.source for c in connectors.ALL.values() if cfg["sources"].get(c.name, {}).get("summarize") is False]
+
+
 def skip_disabled(conn: sqlite3.Connection, cfg: dict) -> int:
     """Источники с summarize: false модели не отдаём (например, ящик, который решили не пересказывать).
     Секцию настроек ищем по коннектору: у ChatGPT ключ записей «chatgpt», а ключ настроек «chatgpt_export»."""
-    sources = [c.source for c in connectors.ALL.values()
-               if cfg["sources"].get(c.name, {}).get("summarize") is False]
+    sources = disabled_sources(cfg)
     if not sources:
         return 0
     marks = ", ".join("?" * len(sources))

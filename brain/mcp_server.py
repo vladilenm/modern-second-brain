@@ -8,6 +8,7 @@ import io
 import json
 import sys
 from pathlib import Path
+from typing import Sequence
 
 from . import __version__, clients, config, connectors, context, db, digest, facts, pages, projects, render
 from . import search as search_mod
@@ -231,13 +232,17 @@ class MethodNotFound(Exception):
     pass
 
 
-def call_tool(name: str, args: dict, cfg: dict) -> dict:
+def call_tool(name: str, args: dict, cfg: dict, hidden: Sequence[str] = ()) -> dict:
+    """hidden — источники, которых этот вызов видеть не должен («Спросить» и summarize: false)."""
     # Базу создаёт только sync. Если её нет на месте (проект перенесли), не плодим пустую.
     if not Path(cfg["db_path"]).expanduser().exists():
         return {"content": [{"type": "text", "text": f"База не найдена: {cfg['db_path']}. Запусти brain sync."}],
                 "isError": True}
     conn = db.connect(cfg["db_path"])  # новое соединение на вызов — видим свежие данные sync
     try:
+        if hidden:  # временное представление заслоняет таблицу во всех запросах этого соединения
+            marks = ", ".join("'" + s.replace("'", "''") + "'" for s in hidden)
+            conn.execute(f"CREATE TEMP VIEW records AS SELECT * FROM main.records WHERE source NOT IN ({marks})")
         if name == "search":
             extra = {}
             if args.get("project"):
@@ -281,7 +286,7 @@ def call_tool(name: str, args: dict, cfg: dict) -> dict:
             row = search_mod.get_record(conn, int(args["id"]))
             if row is None:
                 return {"content": [{"type": "text", "text": f"Записи {args['id']} нет"}], "isError": True}
-            text = render.render_record(row, offset=int(args.get("offset", 0)))
+            text = render.render_record(row, offset=int(args.get("offset", 0)), max_chars=int(args.get("max_chars", 20000)))
         else:
             return {"content": [{"type": "text", "text": f"Неизвестный инструмент: {name}"}], "isError": True}
         return {"content": [{"type": "text", "text": text}], "isError": False}

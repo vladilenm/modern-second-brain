@@ -80,13 +80,13 @@ export type Edit = { ok: boolean; message: string; name: string | null; merge?: 
 
 // «Спросить» (brain/ask.py).
 export type AskSource = { kind: "record" | "fact"; id: number; title: string; date: string; source?: string; topic?: string };
-export type AskMessage = { id: number; role: "user" | "assistant"; text: string; sources?: AskSource[]; stopped?: boolean };
+export type AskMessage = { id: number; role: "user" | "assistant"; text: string; sources?: AskSource[]; stopped?: boolean; cut?: string };
 export type AskState = {
   configured: boolean; provider: string; model: string;
   chats: { id: number; title: string; topic: string | null; updated_at: string }[];
 };
 export type AskEvent = {
-  step?: string; delta?: string; reset?: boolean; error?: string; done?: { chat: number; message: AskMessage };
+  step?: string; delta?: string; reset?: boolean; error?: string; stopped?: boolean; done?: { chat: number; message: AskMessage };
 };
 
 // «Сводка» (brain/digest.py).
@@ -198,7 +198,7 @@ async function request<T>(path: string, init?: RequestInit, retry = true): Promi
 }
 
 // Ответ модели приходит строками JSON по мере готовности.
-async function askStream(body: { text: string; chat?: number; topic?: string }, on: (e: AskEvent) => void, signal: AbortSignal) {
+async function askStream(body: { text: string; run: string; chat?: number; topic?: string }, on: (e: AskEvent) => void, signal: AbortSignal) {
   const res = await fetch("/api/ask", { method: "POST", credentials: "same-origin", signal,
     headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .catch((e: Error) => { throw e.name === "AbortError" ? e : new ApiError(0, "Сервер остановлен. Открой базу из значка в меню."); });
@@ -223,6 +223,7 @@ export const api = {
   ask: () => request<AskState>("/api/ask"),
   askChat: (id: number) => request<{ topic: string | null; messages: AskMessage[] }>(`/api/ask/${id}`),
   askStream,
+  askStop: (run: string) => post<{ ok: boolean }>("/api/ask/stop", { run }),
   askModel: (model: string) => post<{ model: string }>("/api/ask/model", { model }),
   askDelete: (id: number) => post<{ ok: boolean }>(`/api/ask/${id}/delete`, {}),
   home: () => request<Home>("/api/home"),

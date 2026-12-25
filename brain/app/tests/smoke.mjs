@@ -121,6 +121,22 @@ try {
   await page.locator(".answer", { hasText: "слово3" }).waitFor();
   await page.locator("#ask-stop").click();
   await page.locator(".ask-a", { hasText: "Ответ остановлен" }).waitFor();
+  // «Стоп», пока модель молчит: вопрос возвращается в поле, второй раз не уходит; набранное следующее не теряется.
+  const asked = [];
+  page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/ask") asked.push(r.url()); });
+  await page.locator("#ask-text").fill("молчи");
+  await page.locator("#ask-send").click();
+  await page.locator(".ask-step", { hasText: "Думаю" }).waitFor();
+  await page.locator("#ask-stop").click();
+  await page.locator("#ask-send").waitFor({ timeout: 2000 });
+  assert.equal(await page.locator("#ask-text").inputValue(), "молчи");
+  await page.locator("#ask-send").click();
+  await page.locator(".ask-step", { hasText: "Думаю" }).waitFor();
+  await page.locator("#ask-text").fill("следующий вопрос");
+  await page.locator("#ask-stop").click();
+  await page.locator("#ask-send").waitFor({ timeout: 2000 });
+  assert.equal(await page.locator("#ask-text").inputValue(), "следующий вопрос");
+  assert.equal(asked.length, 2, "«Стоп» не отправляет вопрос");
   await page.locator("#ask-text").fill("ошибка");
   await page.locator("#ask-send").click();
   await page.locator(".banner", { hasText: "баланс закончился" }).waitFor();

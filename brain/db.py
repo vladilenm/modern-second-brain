@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS digests (
 );
 -- Разговоры раздела «Спросить» (brain/ask.py): в архив и факты не попадают.
 CREATE TABLE IF NOT EXISTS chats (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- номер удалённого разговора новому не отдаём
     title TEXT NOT NULL,
     topic_id INTEGER,             -- разговор о теме; без неё — обо всём
     created_at TEXT NOT NULL,

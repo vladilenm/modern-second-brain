@@ -11,7 +11,9 @@ import mimetypes
 import os
 import re
 import secrets
+import select
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -21,7 +23,7 @@ import urllib.request
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import ask, base_views, check, config, dashboard, db, digest, folders, graph_views, review, setup_views, topic_views, \
@@ -55,6 +57,7 @@ class App:
         self.port = 0
         self.similar = views.Similar()
         self.legacy_lock = threading.Lock()
+        self.asks: Dict[str, threading.Event] = {}  # идущие ответы «Спросить»: событие — нажат «Стоп»
 
     def connect(self) -> sqlite3.Connection:
         """Соединение на запрос. Запись ждёт занятую базу недолго: дальше сервер ответит 503."""
@@ -278,6 +281,11 @@ class Handler(BaseHTTPRequestHandler):
             return ask.state(conn, self.app.cfg)
         if method == "POST" and path == "/api/ask/model":
             return ask.save_model(self.app.cfg, self.read_json().get("model"))
+        if method == "POST" and path == "/api/ask/stop":
+            flag = self.app.asks.get(str(self.read_json().get("run")))
+            if flag is not None:
+                flag.set()
+            return {"ok": flag is not None}
         m = re.fullmatch(r"/api/ask/(\d+)(/delete)?", path)
         if m and m.group(2) and method == "POST":
             return ask.delete(conn, int(m.group(1)))
@@ -286,13 +294,23 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "Такого разговора нет")
         return found
 
+    def client_gone(self) -> bool:
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            return bool(ready) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
     def send_events(self, payload: dict) -> None:
-        """Поток строк JSON без Content-Length: конец ответа — закрытое соединение. Браузер ушёл — ответ останавливаем."""
+        """Поток строк JSON без Content-Length: конец ответа — закрытое соединение. «Стоп» приходит отдельным
+        запросом с тем же run; закрытую страницу замечаем сами."""
+        run, flag = str(payload.get("run") or secrets.token_hex(8)), threading.Event()
         conn = self.app.connect()
         try:
-            events = ask.prepare(conn, self.app.cfg, payload)
+            events = ask.prepare(conn, self.app.cfg, payload, lambda: flag.is_set() or self.client_gone())
         finally:
             conn.close()
+        self.app.asks[run] = flag
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -308,6 +326,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001 — заголовки уже ушли: ошибку отдаём событием, а не вторым ответом
             self.wfile.write(json.dumps({"error": f"Внутренняя ошибка: {exc}"}, ensure_ascii=False).encode("utf-8") + b"\n")
         finally:
+            self.app.asks.pop(run, None)
             events.close()
 
     # «Разбор старого»: залежавшиеся задачи и темы на слияние.

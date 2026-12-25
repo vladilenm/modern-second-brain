@@ -352,6 +352,7 @@ def merge(conn: sqlite3.Connection, source: str, target: str, now: Optional[str]
                                                  (src["id"], dst["id"]))],
             "folders": [r[0] for r in conn.execute("SELECT project_key FROM topic_folders WHERE topic_id = ?",
                                                    (src["id"],))],
+            "chats": [r[0] for r in conn.execute("SELECT id FROM chats WHERE topic_id = ?", (src["id"],))],
         }
         merge_id = conn.execute("INSERT INTO topic_merges (topic_id, moved, merged_at) VALUES (?, ?, ?)",
                                 (src["id"], json.dumps(moved, ensure_ascii=False), now or now_iso())).lastrowid
@@ -364,6 +365,7 @@ def merge(conn: sqlite3.Connection, source: str, target: str, now: Optional[str]
         conn.execute("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id != ?", (dst["id"], src["id"], dst["id"]))
         # Ручные привязки папок к source переходят к target: иначе ссылались бы на удалённую тему.
         conn.execute("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
+        conn.execute("UPDATE chats SET topic_id = ? WHERE topic_id = ?", (dst["id"], src["id"]))
         conn.execute("DELETE FROM topics WHERE id = ?", (src["id"],))
         for (fact_id,) in conn.execute("SELECT id FROM facts WHERE topic_id = ?", (dst["id"],)).fetchall():
             reindex_fact(conn, fact_id)
@@ -398,7 +400,8 @@ def undo_merge(conn: sqlite3.Connection, merge_id, now: Optional[str] = None) ->
         for sql, items in (
                 ("UPDATE topic_aliases SET topic_id = ? WHERE topic_id = ? AND alias = ?", moved["aliases"]),
                 ("UPDATE topics SET parent_id = ? WHERE parent_id = ? AND id = ?", moved["parts"]),
-                ("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ? AND project_key = ?", moved["folders"])):
+                ("UPDATE topic_folders SET topic_id = ? WHERE topic_id = ? AND project_key = ?", moved["folders"]),
+                ("UPDATE chats SET topic_id = ? WHERE topic_id = ? AND id = ?", moved.get("chats", []))):
             conn.executemany(sql, [(tid, into["id"], x) for x in items])
         add_alias(conn, tid, old["name"])
         prefix, named = f"{old['name']}: ", set(moved["named"])

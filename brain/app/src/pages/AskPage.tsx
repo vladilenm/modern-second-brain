@@ -13,7 +13,7 @@ const EXAMPLES = ["На чём я остановился и что делать 
   "Собери короткий статус по главному проекту для партнёра", "Какие обещания другим людям я ещё не выполнил?"];
 const TOPIC_EXAMPLES = ["Введи меня в курс дела", "Что здесь уже решено, а что открыто?", "Напиши статус проекта для партнёра"];
 
-type Draft = { question: string; text: string; step: string };
+type Draft = { question: string; run: string; text: string; step: string };
 
 export function AskPage({ chat, topic, notify, openRecord }: {
   chat: number | null; topic: string; notify: (t: ToastState) => void; openRecord: (id: number) => void;
@@ -36,16 +36,21 @@ export function AskPage({ chat, topic, notify, openRecord }: {
   const configured = state?.configured ?? false;
   useEffect(() => { if (configured) api.setupModels().then((r) => setModels(r.models)).catch(() => undefined); }, [configured]);
 
+  // Другой разговор: недописанный ответ останавливаем, сервер сохранит, что пришло.
+  const reset = useCallback(() => {
+    abort.current?.abort();
+    abort.current = null;
+    setMessages([]); setDraft(null); setError(null);
+  }, []);
   useEffect(() => {
     if (chat !== null && chat === shown.current) return;
-    abort.current?.abort(); // другой разговор: недописанный ответ останавливаем, сервер сохранит, что пришло
-    abort.current = null;
+    reset();
     shown.current = chat;
-    setMessages([]); setDraft(null); setError(null); setAbout(topic);
+    setAbout(topic);
     if (chat === null) { field.current?.focus(); return; }
     api.askChat(chat).then((c) => { if (shown.current === chat) { setMessages(c.messages); setAbout(c.topic ?? ""); } })
       .catch((e) => { if (shown.current === chat) setError(message(e)); });
-  }, [chat, topic]);
+  }, [chat, topic, reset]);
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [messages.length, draft?.question, draft?.step]);
 
@@ -54,16 +59,19 @@ export function AskPage({ chat, topic, notify, openRecord }: {
     const control = new AbortController();
     abort.current = control;
     const mine = () => abort.current === control;
-    setText(""); setError(null); setDraft({ question, text: "", step: "Ищу в базе" });
-    const fail = (reason: string) => { setDraft(null); setText(question); setError(reason); };
+    const run = crypto.randomUUID();
+    setText(""); setError(null); setDraft({ question, run, text: "", step: "Ищу в базе" });
+    // Вопрос возвращается в поле, если там ещё не начали писать следующий.
+    const fail = (reason: string | null) => { setDraft(null); setText((typed) => typed || question); setError(reason); };
     try {
       let finished = false;
-      await api.askStream({ text: question, ...(chat !== null ? { chat } : topic ? { topic } : {}) }, (event) => {
+      await api.askStream({ text: question, run, ...(chat !== null ? { chat } : topic ? { topic } : {}) }, (event) => {
         if (!mine()) return;
         if (event.step) setDraft((d) => d && { ...d, step: event.step! });
         if (event.delta) setDraft((d) => d && { ...d, text: d.text + event.delta });
         if (event.reset) setDraft((d) => d && { ...d, text: "" });
         if (event.error) { finished = true; fail(event.error); }
+        if (event.stopped) { finished = true; fail(null); }
         if (event.done) {
           finished = true;
           const done = event.done;
@@ -80,23 +88,11 @@ export function AskPage({ chat, topic, notify, openRecord }: {
     if (mine()) abort.current = null;
     void load();
   };
-  // «Стоп»: что успело прийти, остаётся на экране; сервер сохраняет то же самое в разговор.
+  // «Стоп»: сервер сам обрывает модель, сохраняет, что успело прийти, и присылает итог в тот же поток.
   const stop = () => {
-    abort.current?.abort();
-    abort.current = null;
-    if (draft?.text) {
-      setMessages((list) => [...list, { id: -Date.now(), role: "user", text: draft.question },
-        { id: -Date.now() - 1, role: "assistant", text: draft.text, stopped: true }]);
-    } else if (draft) setText(draft.question);
-    setDraft(null);
-    // Новый разговор сервер завёл сам — его номер узнаём из списка.
-    setTimeout(() => void api.ask().then((s) => {
-      setState(s);
-      const saved = s.chats[0];
-      if (chat === null && draft?.text && shown.current === null && !abort.current && saved) {
-        go(toHash({ page: "ask", chat: saved.id, topic: "" }));
-      }
-    }).catch(() => undefined), 600);
+    if (!draft) return;
+    setDraft({ ...draft, step: "Останавливаю" });
+    api.askStop(draft.run).catch((e) => setError(message(e)));
   };
   const pickModel = (model: string) => {
     api.askModel(model).then(() => { setState((s) => s && { ...s, model }); notify({ text: `Отвечает ${model}` }); })
@@ -104,6 +100,7 @@ export function AskPage({ chat, topic, notify, openRecord }: {
   };
   const remove = (id: number) => {
     setRemoving(null);
+    if (id === chat) reset(); // ответ в удаляемый разговор больше не нужен
     api.askDelete(id).then(() => { if (id === chat) go("#ask"); return load(); })
       .catch((e) => notify({ text: `Не получилось: ${message(e)}` }));
   };
@@ -141,6 +138,7 @@ export function AskPage({ chat, topic, notify, openRecord }: {
             <article key={m.id} className="ask-a">
               <Answer text={m.text} sources={m.sources ?? []} open={openRecord} />
               {m.stopped && <p className="hint">Ответ остановлен.</p>}
+              {m.cut && <p className="hint">Ответ неполный: {m.cut}.</p>}
               {(m.sources?.length ?? 0) > 0 && (
                 <ol className="ask-src">
                   {m.sources!.map((s) => (
@@ -175,16 +173,16 @@ export function AskPage({ chat, topic, notify, openRecord }: {
             <select id="ask-model" aria-label="Модель" value={state.model} onChange={(e) => pickModel(e.target.value)}>
               {options.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
-            {draft ? <button className="btn" type="button" id="ask-stop" onClick={stop}>Стоп</button>
-              : <button className="btn primary" type="submit" id="ask-send" disabled={!text.trim()}>Спросить</button>}
+            {draft ? <button key="stop" className="btn" type="button" id="ask-stop" onClick={stop}>Стоп</button>
+              : <button key="send" className="btn primary" type="submit" id="ask-send" disabled={!text.trim()}>Спросить</button>}
           </div>
         </form>}
-        {state.configured && <p className="hint ask-note">Вопрос и найденные записи уходят в {state.provider}. Из разговора в базе ничего не меняется.</p>}
+        {state.configured && <p className="hint ask-note">В {state.provider} уходят вопрос, последние реплики разговора и найденное в базе. Из разговора в базе ничего не меняется.</p>}
         <div ref={end} />
       </section>
       <aside className="ask-chats" aria-label="Разговоры">
         <div className="sec-head"><h2>Разговоры</h2></div>
-        <a className="btn sm" href="#ask" id="ask-new">Новый разговор</a>
+        <a className="btn sm" href="#ask" id="ask-new" onClick={() => { if (chat === null) reset(); }}>Новый разговор</a>
         {state.chats.map((c) => (
           <div key={c.id} className="ask-chat" data-chat={c.id} aria-current={c.id === chat || undefined}>
             <a href={toHash({ page: "ask", chat: c.id, topic: "" })}>{c.title}<span>{c.topic ? `${c.topic} · ` : ""}{dm(c.updated_at)}</span></a>

@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import json
+import queue
 import re
+import socket
 import sqlite3
+import threading
 import urllib.error
 from datetime import datetime
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple
 
 from . import config, db, facts, llm_settings, mcp_server, summarize
 from .timeutil import now_iso
@@ -18,7 +21,9 @@ from .timeutil import now_iso
 ROUNDS = 3             # сколько раз модель может попросить поискать ещё
 LOOKS_AT_ONCE = 4
 LOOK_CHARS = 12000     # один результат поиска; длинную запись модель дочитывает через offset
+MIN_CHARS = 1500       # меньше места не осталось — искать дальше незачем
 HISTORY = 6            # прошлых реплик разговора
+REPLY_CHARS = 4000     # и сколько знаков от каждой
 MAX_QUESTION = 4000
 TITLE = 60
 
@@ -74,13 +79,28 @@ def save_model(cfg: dict, model) -> dict:
     return {"model": own["model"]}
 
 
-def stream(llm: dict, messages: List[dict]) -> Iterator[str]:
-    """Ответ модели по частям. Провайдер без потока отвечает целиком — отдаём одним куском."""
+class Stopped(Exception):
+    """Человек нажал «Стоп» или закрыл страницу."""
+
+
+class Cut(RuntimeError):
+    """Провайдер не договорил: оборвалась связь или кончился лимит длины ответа."""
+
+
+def stream(llm: dict, messages: List[dict], opened: Optional[list] = None) -> Iterator[str]:
+    """Ответ модели по частям. Провайдер без потока отвечает целиком — отдаём одним куском.
+    opened — сюда кладём открытый ответ, чтобы его можно было оборвать из другого потока."""
+    reason = None
     payload = {"model": llm["model"], "temperature": 0.2, "messages": messages, "stream": True}
     try:
         with summarize.post(llm, payload) as resp:
+            if opened is not None:
+                opened.append(resp)
             if "event-stream" not in (resp.headers.get("Content-Type") or ""):
-                yield json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"] or ""
+                choice = json.loads(resp.read().decode("utf-8"))["choices"][0]
+                yield choice["message"]["content"] or ""
+                if choice.get("finish_reason") == "length":
+                    raise Cut("ответ не поместился")
                 return
             for raw in resp:
                 line = raw.decode("utf-8", errors="replace").strip()
@@ -88,7 +108,8 @@ def stream(llm: dict, messages: List[dict]) -> Iterator[str]:
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
-                    return
+                    reason = reason or "stop"
+                    break
                 part = json.loads(data)
                 if part.get("error"):
                     err = part["error"]
@@ -97,30 +118,82 @@ def stream(llm: dict, messages: List[dict]) -> Iterator[str]:
                     text = (choice.get("delta") or {}).get("content")
                     if text:
                         yield text
+                    reason = choice.get("finish_reason") or reason
+            if reason in (None, "length"):
+                raise Cut("связь с провайдером оборвалась" if reason is None else "ответ не поместился")
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Не удалось соединиться с провайдером: {exc.reason}") from None
     except OSError as exc:  # обрыв и тайм-аут чтения
         raise RuntimeError(f"Связь с провайдером оборвалась: {exc}") from None
-    except (ValueError, KeyError, IndexError, TypeError):
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         raise RuntimeError("Провайдер прислал непонятный ответ") from None
 
 
+def _hang_up(opened: list) -> None:
+    """Оборвать чтение ответа, которое ждёт в другом потоке: close() его не разбудит, а закрытие сокета — да."""
+    for resp in opened:
+        try:
+            resp.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError):
+            pass
+
+
+def listen(llm: dict, messages: List[dict], stopped: Callable[[], bool]) -> Iterator[str]:
+    """stream, который замечает «Стоп», даже пока модель молчит: читаем её в отдельном потоке."""
+    got: queue.Queue = queue.Queue()
+    opened: list = []
+    over = threading.Event()
+
+    def read() -> None:
+        try:
+            for text in stream(llm, messages, opened):
+                if over.is_set():
+                    return
+                got.put(text)
+            got.put(None)
+        except Exception as exc:  # noqa: BLE001 — ошибку поднимет тот, кто слушает
+            got.put(exc)
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        while True:
+            if stopped():
+                raise Stopped()
+            try:
+                item = got.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if item is None:
+                return
+            if isinstance(item, Exception):
+                raise item
+            yield item
+    finally:
+        over.set()
+        _hang_up(opened)
+
+
 # ---- поиск по просьбе модели
+LOOK = re.compile(r"(?:```(?:json)?\s*)?(\{\s*\"look\".*\})\s*(?:```)?\s*\Z", re.S)
+BEFORE_LOOK = 200      # длиннее — это уже ответ, в котором JSON просто пример
+
+
 def looks_in(text: str) -> Optional[List[dict]]:
-    """Просьба поискать ещё — или None, если это обычный ответ."""
-    if '"look"' not in text:
+    """Просьба поискать ещё — или None, если это обычный ответ (в том числе с примером JSON внутри)."""
+    m = LOOK.search(text)
+    if m is None or len(text[:m.start()].strip()) > BEFORE_LOOK:
         return None
     try:
-        items = summarize.extract_json(text).get("look")
-    except (ValueError, AttributeError):
+        items = json.loads(m.group(1)).get("look")
+    except ValueError:
         return None
     if not isinstance(items, list):
         return None
     out = []
     for item in items[:LOOKS_AT_ONCE]:
-        if isinstance(item, dict) and item.get("tool") in TOOLS:
-            args = {k: item[k] for k in TOOLS[item["tool"]] if item.get(k) not in (None, "")}
-            out.append({"tool": item["tool"], "args": args})
+        tool = item.get("tool") if isinstance(item, dict) else None
+        if isinstance(tool, str) and tool in TOOLS:
+            out.append({"tool": tool, "args": {k: item[k] for k in TOOLS[tool] if isinstance(item.get(k), (str, int)) and item[k] != ""}})
     return out
 
 
@@ -131,30 +204,58 @@ def step(look: dict) -> str:
         return "Ищу в базе"
 
 
-def run_look(cfg: dict, look: dict) -> str:
-    args = dict(look["args"], limit=6) if look["tool"] == "search" else look["args"]
-    result = mcp_server.call_tool(look["tool"], args, cfg)
+def run_look(cfg: dict, look: dict, room: int = LOOK_CHARS) -> str:
+    title = "## " + " ".join([look["tool"]] + [f"{k}={v}" for k, v in look["args"].items()]) + "\n"
+    room = min(room, LOOK_CHARS) - len(title)
+    args = dict(look["args"])
+    if look["tool"] == "search":
+        args["limit"] = 6
+    elif look["tool"] == "get_record":  # режет сама запись: иначе подсказка offset пропала бы вместе с хвостом
+        args["max_chars"] = max(room - 4000, room // 2)
+    result = mcp_server.call_tool(look["tool"], args, cfg, hidden=summarize.disabled_sources(cfg))
     text = result["content"][0]["text"]
-    if len(text) > LOOK_CHARS:
-        text = text[:LOOK_CHARS] + "\n… (дальше обрезано)"
-    title = " ".join([look["tool"]] + [f"{k}={v}" for k, v in look["args"].items()])
-    return f"## {title}\n{text}"
+    mark = "\n… (дальше обрезано)"
+    return title + (text if len(text) <= room else text[:room - len(mark)] + mark)
 
 
 # ---- источники
-CITE = re.compile(r"\[[^\[\]\n]*\]")
-REF = re.compile(r"(id|№)\s*(\d+)", re.I)
+# [id 5], [№7, id 12], [id 5, 2026-12-20]: в скобках только номера. «[Договор №123 от 5 мая]» — обычный текст.
+# То же правило в панели: brain/app/src/components/Answer.tsx.
+CITE = re.compile(r"\[\s*(?:id|№)\s*\d[^\[\]\n]*\]", re.I)
+DATE = re.compile(r"\d{4}-\d\d-\d\d")
+REF = re.compile(r"(?:(id|№)\s*)?(\d+)", re.I)
+FACT_LINE = re.compile(r"^\W*\[№\d+\].*$", re.M)
+Ref = Tuple[str, int]
 
 
-def refs(text: str) -> List[Tuple[str, int]]:
-    """Все номера записей и фактов в тексте, по порядку и без повторов."""
-    return list(dict.fromkeys(("fact" if k == "№" else "record", int(n)) for k, n in REF.findall(text)))
+def cited(group: str) -> List[Ref]:
+    """Номера из одной скобки; в «[id 1, 2]» второй — тоже запись."""
+    inner = DATE.sub("", group[1:-1]).replace("продолжение", "")
+    if re.sub(r"[\s,;.и]", "", REF.sub("", inner)):
+        return []
+    out, kind = [], "record"
+    for mark, number in REF.findall(inner):
+        if mark:
+            kind = "fact" if mark == "№" else "record"
+        out.append((kind, int(number)))
+    return out
+
+
+def refs(text: str) -> List[Ref]:
+    """Все номера записей и фактов из скобок, по порядку и без повторов."""
+    return list(dict.fromkeys(ref for group in CITE.findall(text) for ref in cited(group)))
+
+
+def known_refs(found: str) -> set:
+    """Номера, которые были в найденном: из скобок и из строк фактов («…, id 5»). Числа из текста записей не берём."""
+    lines = " ".join(FACT_LINE.findall(found))
+    return set(refs(found)) | {("record", int(n)) for n in re.findall(r"\bid (\d+)", lines)}
 
 
 def sources(conn: sqlite3.Connection, answer: str, found: str) -> List[dict]:
     """На что ссылается ответ. Номер, которого не было в найденном, модель выдумала — его не показываем."""
-    known, out = set(refs(found)), []
-    for kind, number in refs(" ".join(CITE.findall(answer))):
+    known, out = known_refs(found), []
+    for kind, number in refs(answer):
         if (kind, number) not in known:
             continue
         if kind == "record":
@@ -201,13 +302,16 @@ def delete(conn: sqlite3.Connection, chat_id: int) -> dict:
 
 
 def _save(cfg: dict, chat_id: Optional[int], topic_id: Optional[int], question: str, answer: str, found: str,
-          meta: dict) -> dict:
-    """Вопрос и ответ — вместе: ошибка на полпути не оставляет разговор с вопросом без ответа."""
+          meta: dict) -> Optional[dict]:
+    """Вопрос и ответ — вместе: ошибка на полпути не оставляет разговор с вопросом без ответа.
+    None — разговор удалили, пока модель отвечала: заново его не заводим."""
     conn = db.connect(cfg["db_path"])
     try:
         now, meta = now_iso(), dict(meta, sources=sources(conn, answer, found))
         with db.writing(conn):
-            if chat_id is None or conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is None:
+            if chat_id is not None and conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is None:
+                return None
+            if chat_id is None:
                 title = " ".join(question.split())
                 title = title if len(title) <= TITLE else title[:TITLE - 1].rstrip() + "…"
                 chat_id = conn.execute("INSERT INTO chats (title, topic_id, created_at, updated_at) VALUES (?, ?, ?, ?)",
@@ -222,8 +326,9 @@ def _save(cfg: dict, chat_id: Optional[int], topic_id: Optional[int], question: 
         conn.close()
 
 
-def prepare(conn: sqlite3.Connection, cfg: dict, payload: dict) -> Iterator[dict]:
-    """Проверяет вопрос (ValueError — до начала ответа) и возвращает события ответа."""
+def prepare(conn: sqlite3.Connection, cfg: dict, payload: dict,
+            stopped: Callable[[], bool] = lambda: False) -> Iterator[dict]:
+    """Проверяет вопрос (ValueError — до начала ответа) и возвращает события ответа. stopped — нажат ли «Стоп»."""
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Напиши вопрос")
@@ -243,20 +348,25 @@ def prepare(conn: sqlite3.Connection, cfg: dict, payload: dict) -> Iterator[dict
         topic = facts.find_topic(conn, str(payload["topic"]))
         if topic is None:
             raise ValueError("Такой темы нет")
-    return _events(cfg, llm, text.strip(), chat_id, history, topic)
+    return _events(cfg, llm, text.strip(), chat_id, history, topic, stopped)
 
 
 def _events(cfg: dict, llm: dict, question: str, chat_id: Optional[int], history: List[dict],
-            topic: Optional[sqlite3.Row]) -> Iterator[dict]:
+            topic: Optional[sqlite3.Row], stopped: Callable[[], bool]) -> Iterator[dict]:
+    def save(**more) -> Optional[dict]:
+        return _save(cfg, chat_id, topic["id"] if topic is not None else None, question, shown.strip(), found,
+                     dict({"model": llm["model"]}, **more))
+
     query = {"query": question}
     looks = [{"tool": "topic", "args": {"name": topic["name"]}} if topic is not None else {"tool": "overview", "args": {}},
              {"tool": "search", "args": query}]
-    left = int(llm.get("max_input_chars") or 60000)
+    past = [{"role": m["role"], "content": m["text"][:REPLY_CHARS]} for m in history]
+    left = int(llm.get("max_input_chars") or 60000) - sum(len(m["content"]) for m in past) - len(question)
     # Источники прошлых ответов модель видит в разговоре: сослаться на них снова — не выдумка.
-    found = " ".join(f"{'№' if s['kind'] == 'fact' else 'id '}{s['id']}" for m in history for s in m.get("sources", []))
+    found = " ".join(f"[{'№' if s['kind'] == 'fact' else 'id '}{s['id']}]" for m in history for s in m.get("sources", []))
     messages = [{"role": "system", "content": PROMPT.format(today=datetime.now().strftime("%Y-%m-%d"), looks=LOOKS_AT_ONCE)}]
-    messages += [{"role": m["role"], "content": m["text"]} for m in history]
-    shown, seen, meta = "", set(), {"model": llm["model"]}
+    messages += past
+    shown, seen, cut = "", set(), None
     try:
         for turn in range(ROUNDS + 1):
             parts = []
@@ -266,30 +376,39 @@ def _events(cfg: dict, llm: dict, question: str, chat_id: Optional[int], history
                     parts.append("Это уже искали, результат выше.")
                     continue
                 seen.add(key)
+                if stopped():
+                    raise Stopped()
+                if left < MIN_CHARS:
+                    parts.append("Не поместилось: отвечай по тому, что уже есть.")
+                    continue
                 yield {"step": step(look) if turn else "Ищу в базе"}
-                part = run_look(cfg, look)[:max(left, 0)]
-                left -= len(part)
-                parts.append(part or "Не поместилось: отвечай по тому, что уже есть.")
+                parts.append(run_look(cfg, look, left))
+                left -= len(parts[-1])
             result = "\n\n".join(parts) or "Такого вызова нет. Проверь название инструмента."
             found += "\n" + result
             if turn == 0:
                 content = f"{question}\n\n# Найдено в базе\n\n{result}"
             else:
                 content = f"# Найдено в базе\n\n{result}"
-            if turn == ROUNDS or left <= 0:
+            if turn == ROUNDS or left < MIN_CHARS:
                 content += "\n\nИскать больше нельзя. Ответь на вопрос по тому, что есть."
             messages.append({"role": "user", "content": content})
             yield {"step": "Думаю"}
             text, plain = "", False
-            for delta in stream(llm, messages):
-                text += delta
-                if plain:
-                    shown += delta
-                    yield {"delta": delta}
-                elif text.strip() and text.lstrip()[0] not in "{`":  # JSON и ```json не показываем: это просьба поискать
-                    plain, shown = True, text
-                    yield {"delta": text}
-            more = looks_in(text)
+            try:
+                for delta in listen(llm, messages, stopped):
+                    text += delta
+                    if plain:
+                        shown += delta
+                        yield {"delta": delta}
+                    elif text.strip() and text.lstrip()[0] not in "{`":  # JSON и ```json не показываем: это просьба поискать
+                        plain, shown = True, text
+                        yield {"delta": text}
+            except Cut as exc:
+                if not text.strip():
+                    raise
+                cut = str(exc)
+            more = None if cut else looks_in(text)
             if more is None:
                 if not text.strip():
                     raise RuntimeError("Модель прислала пустой ответ")
@@ -304,13 +423,15 @@ def _events(cfg: dict, llm: dict, question: str, chat_id: Optional[int], history
                 raise RuntimeError("Модель так и не ответила — только просила искать. Попробуй другую модель")
             messages.append({"role": "assistant", "content": text})
             looks = more
-        done = _save(cfg, chat_id, topic["id"] if topic is not None else None, question, shown.strip(), found, meta)
+        done, shown = save(**({"cut": cut} if cut else {})), ""
+        yield {"done": done} if done else {"stopped": True}
+    except Stopped:  # нечего сохранять — вопрос вернётся в поле
+        done = save(stopped=True) if shown.strip() else None
         shown = ""
-        yield {"done": done}
-    except GeneratorExit:  # «Стоп» или закрытая вкладка: что успело прийти — в разговоре
+        yield {"done": done} if done else {"stopped": True}
+    except GeneratorExit:  # страницу закрыли: что успело прийти — в разговоре
         if shown.strip():
-            _save(cfg, chat_id, topic["id"] if topic is not None else None, question, shown.strip(), found,
-                  dict(meta, stopped=True))
+            save(stopped=True)
         raise
     except (RuntimeError, sqlite3.Error) as exc:
         yield {"error": str(exc)}

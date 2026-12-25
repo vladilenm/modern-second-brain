@@ -6,8 +6,19 @@ import { topicHref } from "../route";
 
 type Cite = { sources: AskSource[]; open: (id: number) => void };
 
-const find = (sources: AskSource[], mark: string, id: number) =>
-  sources.findIndex((s) => s.id === id && s.kind === (mark === "№" ? "fact" : "record"));
+// [id 5], [№7, id 12], [id 5, 2026-12-20]: в скобках только номера; «[Договор №123 от 5 мая]» — обычный текст.
+// То же правило на сервере: brain/ask.py, cited.
+const CITE = /(\s*\[\s*(?:id|№)\s*\d[^[\]\n]*\])/gi;
+
+function cited(group: string): { kind: AskSource["kind"]; id: number }[] | null {
+  const inner = group.trim().slice(1, -1).replace(/\d{4}-\d\d-\d\d/g, "").replace(/продолжение/g, "");
+  if (inner.replace(/(?:(?:id|№)\s*)?\d+/gi, "").replace(/[\s,;.и]/g, "")) return null;
+  let kind: AskSource["kind"] = "record";
+  return [...inner.matchAll(/(?:(id|№)\s*)?(\d+)/gi)].map((m) => {
+    if (m[1]) kind = m[1] === "№" ? "fact" : "record";
+    return { kind, id: Number(m[2]) };
+  });
+}
 
 function Ref({ n, source, open }: { n: number; source: AskSource; open: (id: number) => void }) {
   return source.kind === "fact"
@@ -15,14 +26,17 @@ function Ref({ n, source, open }: { n: number; source: AskSource; open: (id: num
     : <button className="cite" type="button" title={source.title} onClick={() => open(source.id)}>{n}</button>;
 }
 
-// [id 5, №7] → номера источников; номер, которого в найденном не было, сервер в источники не включил — не показываем.
+// Номер, которого в найденном не было, сервер в источники не включил — не показываем.
 function inline(text: string, cite: Cite): ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*|`[^`]+`|\s*\[[^[\]]*(?:id|№)\s*\d+[^[\]]*\])/g).map((part, i) => {
-    if (/^\*\*.+\*\*$/.test(part)) return <strong key={i}>{inline(part.slice(2, -2), cite)}</strong>;
-    if (/^`.+`$/.test(part)) return <code key={i}>{part.slice(1, -1)}</code>;
-    if (!/^\s*\[.*(?:id|№)\s*\d+.*\]$/.test(part)) return part;
-    const found = [...part.matchAll(/(id|№)\s*(\d+)/g)].map((m) => find(cite.sources, m[1], Number(m[2]))).filter((n) => n >= 0);
-    return <span key={i} className="cites">{[...new Set(found)].map((n) => <Ref key={n} n={n + 1} source={cite.sources[n]} open={cite.open} />)}</span>;
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).flatMap((part, i): ReactNode[] => {
+    if (/^\*\*.+\*\*$/.test(part)) return [<strong key={i}>{inline(part.slice(2, -2), cite)}</strong>];
+    if (/^`.+`$/.test(part)) return [<code key={i}>{part.slice(1, -1)}</code>];
+    return part.split(CITE).map((piece, k) => {
+      const refs = /^\s*\[/.test(piece) ? cited(piece) : null;
+      if (!refs) return piece;
+      const found = refs.map((r) => cite.sources.findIndex((s) => s.id === r.id && s.kind === r.kind)).filter((n) => n >= 0);
+      return <span key={`${i}-${k}`} className="cites">{[...new Set(found)].map((n) => <Ref key={n} n={n + 1} source={cite.sources[n]} open={cite.open} />)}</span>;
+    });
   });
 }
 
@@ -67,4 +81,4 @@ export function Answer({ text, sources, open }: { text: string } & Cite) {
 }
 
 // Текст для копирования — без номеров источников.
-export const plain = (text: string) => text.replace(/\s*\[[^[\]]*(?:id|№)\s*\d+[^[\]]*\]/g, "").replace(/\*\*/g, "");
+export const plain = (text: string) => text.replace(CITE, (group) => (cited(group) ? "" : group)).replace(/\*\*/g, "");

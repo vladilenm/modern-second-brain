@@ -101,13 +101,16 @@ conn.close()
 
 
 
-def fake_model(llm, messages):
+def fake_model(llm, messages, opened=None):
     """«Спросить» без сети: сначала просит поискать, потом отвечает; «медленно» — ответ, который останавливают."""
     question = [m["content"] for m in messages if m["role"] == "user"]
     if "медленно" in question[-1]:
         for i in range(100):
             yield f"слово{i} "
             time.sleep(0.1)
+    elif "молчи" in question[-1].split("#")[0]:
+        time.sleep(4)
+        yield "Поздно"
     elif "ошибка" in question[-1].split("#")[0]:
         raise RuntimeError("HTTP 402: баланс закончился")
     elif messages[-2]["role"] != "assistant" or "look" not in messages[-2]["content"]:
